@@ -300,6 +300,9 @@
         self.serviceModelButton.clickBlock = nil;
     }
     
+    if (self.width > 0 && fabs(self.wordResultView.width - self.width) >= EZLayoutGeometryTolerance_0_5) {
+        self.wordResultView.width = self.width;
+    }
     self.wordResultView.service = service;
     [self.wordResultView refreshWithResult:result];
     
@@ -371,6 +374,18 @@
     [self updateAllButtonStatus];
     CGFloat contentHeight = self.wordResultView.viewHeight ?: self.result.webViewManager.wordResultViewHeight;
     [self updateWordResultViewHeight:contentHeight];
+}
+
+- (BOOL)updateStreamingResultIfPossible:(EZQueryResult *)result {
+    if (!self.service || self.result != result || EZResultNeedsDictionaryHTMLHeight(result)) {
+        return NO;
+    }
+    if (![self.wordResultView updateStreamingResultInPlace:result]) {
+        return NO;
+    }
+    [self updateExpandedState];
+    [self updateLoadingAnimation];
+    return YES;
 }
 
 - (void)updateWordResultViewHeight:(CGFloat)wordResultViewHeight {

@@ -8,10 +8,13 @@
 
 import Foundation
 import OpenAI
+import os
 
 // MARK: - Stream Translate
 
 extension StreamService {
+    // MARK: Internal
+
     /// Resolves the query mode from the requested mode, text, and source language.
     func queryType(text: String, from: Language, to: Language) -> EZQueryTextType {
         if !queryType.isEmpty {
@@ -42,114 +45,121 @@ extension StreamService {
         return contentStreamToChatStream(contentStream)
     }
 
-    /// Stream translate text, return EZQueryResult stream.
-    /// - Note: This func does not throttle result.
-    func streamTranslate(
+    /// Accumulates streaming deltas, throttles intermediate UI snapshots, and emits a terminal result.
+    func throttledTranslateStream(
         text: String,
         from: Language,
         to: Language,
         targetResult: QueryResult,
-        targetGeneration: UInt
+        targetGeneration: UInt,
+        interval: TimeInterval
     )
         -> AsyncThrowingStream<QueryResult, Error> {
-        AsyncThrowingStream { continuation in
+        let latestRawText = OSAllocatedUnfairLock(initialState: "")
+        let resolvedQueryType = queryType(text: text, from: from, to: to)
+        let rawTextStream = accumulatedContentStream(
+            text: text,
+            from: from,
+            to: to,
+            targetResult: targetResult,
+            targetGeneration: targetGeneration,
+            latestRawText: latestRawText
+        )
+
+        return AsyncThrowingStream { [weak self] continuation in
             let task = Task {
-                var resultText = ""
-                let queryType = queryType(text: text, from: from, to: to)
+                guard let self else {
+                    continuation.finish()
+                    return
+                }
+
+                var didYieldError = false
 
                 do {
-                    let contentStream = try updateResultLock.withLock {
-                        try Task.checkCancellation()
-                        guard targetGeneration == resultGeneration else { throw CancellationError() }
-                        targetResult.isStreamFinished = false
-                        // Runner creation can replace an existing request. Keep it
-                        // atomic with reset/stop rather than checking then unlocking.
-                        return contentStreamTranslate(text, from: from, to: to)
-                    }
-                    for try await content in contentStream {
-                        try Task.checkCancellation()
-
-                        resultText += content
-                        updateResultText(
-                            resultText,
-                            queryType: queryType,
-                            error: nil,
-                            targetResult: targetResult,
-                            targetGeneration: targetGeneration
-                        ) { result in
-                            continuation.yield(result)
+                    try await self.throttleUpdateResultText(
+                        rawTextStream,
+                        queryType: resolvedQueryType,
+                        error: nil,
+                        targetResult: targetResult,
+                        targetGeneration: targetGeneration,
+                        interval: interval
+                    ) { result in
+                        if result.error != nil {
+                            didYieldError = true
                         }
+                        continuation.yield(result)
                     }
 
-                    resultText = getFinalResultText(resultText)
-                    // Pass markStreamFinished: true so that isStreamFinished is set atomically
-                    // with the translatedResults update inside the lock. Setting it outside the
-                    // lock first would allow a concurrent throttle delivery of an earlier
-                    // snapshot to overwrite the final value before the lock is re-acquired.
-                    updateResultText(
-                        resultText,
-                        queryType: queryType,
+                    let finalText = self.getFinalResultText(latestRawText.withLock { $0 })
+                    var terminalError: Error?
+                    // Pass markStreamFinished: true after all throttled snapshots complete so
+                    // isStreamFinished and the final cleaned text update atomically in one step.
+                    self.updateResultText(
+                        finalText,
+                        queryType: resolvedQueryType,
                         error: nil,
                         markStreamFinished: true,
                         targetResult: targetResult,
                         targetGeneration: targetGeneration
                     ) { result in
+                        if let resultError = result.error {
+                            didYieldError = true
+                            terminalError = resultError
+                        }
                         continuation.yield(result)
                     }
-                } catch is CancellationError {
-                    // User canceled the request; still emit a terminal state so UI can stop loading.
-                    let isActiveStream = updateResultLock.withLock {
-                        // Only the currently active stream should clear loading state.
-                        let isActiveStream = targetGeneration == resultGeneration
-                        if isActiveStream {
-                            targetResult.isStreamFinished = true
-                            targetResult.isLoading = false
-                            targetResult.error = nil
-                        }
-                        return isActiveStream
-                    }
-
-                    guard isActiveStream else {
+                    if let terminalError {
+                        continuation.finish(throwing: terminalError)
+                    } else {
                         continuation.finish()
-                        return
                     }
-                    if !resultText.isEmpty {
-                        updateResultText(
-                            resultText,
-                            queryType: queryType,
+                } catch is CancellationError {
+                    let rawSnapshot = latestRawText.withLock { $0 }
+                    if !rawSnapshot.isEmpty {
+                        self.updateResultText(
+                            rawSnapshot,
+                            queryType: resolvedQueryType,
                             error: nil,
                             targetResult: targetResult,
                             targetGeneration: targetGeneration
-                        ) { result in
-                            continuation.yield(result)
-                        }
-                        continuation.finish()
-                    } else {
-                        // The outer pipeline only forwards results with translated text, so an
-                        // empty terminal result would be dropped before UI consumers see it.
-                        continuation.finish(throwing: CancellationError())
+                        ) { _ in }
                     }
-                    return
+                    self.updateResultLock.withLock {
+                        guard self.resultGeneration == targetGeneration else { return }
+                        targetResult.isStreamFinished = true
+                        targetResult.isLoading = false
+                        targetResult.error = nil
+                        continuation.yield(targetResult)
+                    }
+                    continuation.finish()
                 } catch {
-                    // Handle the error and notify the user.
-                    // error != nil causes updateResultText to set isStreamFinished = true
-                    // inside the lock, so no separate outside-lock assignment is needed.
-                    updateResultText(
-                        resultText,
-                        queryType: queryType,
+                    let rawSnapshot = latestRawText.withLock { $0 }
+                    self.updateResultText(
+                        rawSnapshot,
+                        queryType: resolvedQueryType,
                         error: error,
                         targetResult: targetResult,
                         targetGeneration: targetGeneration
                     ) { result in
+                        if result.error != nil {
+                            didYieldError = true
+                        }
                         continuation.yield(result)
                     }
-                    updateResultLock.withLock {
-                        continuation.finish(throwing: targetGeneration == resultGeneration ? error : nil)
+                    self.updateResultLock.withLock {
+                        guard self.resultGeneration == targetGeneration else {
+                            continuation.finish()
+                            return
+                        }
+                        if !didYieldError {
+                            if targetResult.error == nil {
+                                targetResult.error = QueryError.queryError(from: error)
+                            }
+                            continuation.yield(targetResult)
+                        }
+                        continuation.finish(throwing: error)
                     }
-                    return
                 }
-
-                continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
         }
@@ -179,21 +189,36 @@ extension StreamService {
         }
     }
 
-    /// Convert AsyncThrowingStream<EZQueryResult> to AsyncThrowingStream<String, Error>
-    func queryResultStreamToTextStream(
-        _ queryResultStream: AsyncThrowingStream<QueryResult, Error>
+    // MARK: Private
+
+    /// Accumulates raw content chunks without running regex filtering or mutating `QueryResult` per token.
+    private func accumulatedContentStream(
+        text: String,
+        from: Language,
+        to: Language,
+        targetResult: QueryResult,
+        targetGeneration: UInt,
+        latestRawText: OSAllocatedUnfairLock<String>
     )
         -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream<String, Error> { continuation in
+        AsyncThrowingStream { continuation in
             let task = Task {
+                var accumulated = ""
                 do {
-                    for try await queryResult in queryResultStream {
-                        if let error = queryResult.error {
-                            throw error
-                        }
-                        if let translatedText = queryResult.translatedText {
-                            continuation.yield(translatedText)
-                        }
+                    let contentStream = try updateResultLock.withLock {
+                        try Task.checkCancellation()
+                        guard targetGeneration == resultGeneration else { throw CancellationError() }
+                        targetResult.isStreamFinished = false
+                        // Runner creation can replace an existing request. Keep it
+                        // atomic with reset/stop rather than checking then unlocking.
+                        return contentStreamTranslate(text, from: from, to: to)
+                    }
+                    for try await content in contentStream {
+                        try Task.checkCancellation()
+                        guard !content.isEmpty else { continue }
+                        accumulated += content
+                        latestRawText.withLock { $0 = accumulated }
+                        continuation.yield(accumulated)
                     }
                     continuation.finish()
                 } catch {

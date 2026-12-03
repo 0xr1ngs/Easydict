@@ -31,6 +31,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)refreshWithResult:(EZQueryResult *)result;
 
+/// Updates plain or Markdown streaming text in place when the existing subview structure matches `result`.
+- (BOOL)updateStreamingResultInPlace:(EZQueryResult *)result;
+
 @end
 
 NS_ASSUME_NONNULL_END

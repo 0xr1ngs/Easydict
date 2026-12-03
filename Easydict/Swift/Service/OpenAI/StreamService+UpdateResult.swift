@@ -14,6 +14,10 @@ extension StreamService {
     func getFinalResultText(_ text: String) -> String {
         var resultText = text.trim()
 
+        if hideThinkTagContent {
+            resultText = resultText.filterThinkTagContent().trim()
+        }
+
         // Remove last </s>, fix Groq model mixtral-8x7b-32768
         let stopFlag = "</s>"
         if !queryModel.queryText.hasSuffix(stopFlag), resultText.hasSuffix(stopFlag) {
@@ -33,7 +37,7 @@ extension StreamService {
         error: Error?,
         targetResult: QueryResult? = nil,
         targetGeneration: UInt? = nil,
-        interval: TimeInterval = 0.3,
+        interval: TimeInterval = 0.04,
         completion: @escaping (QueryResult) -> ()
     ) async throws {
         for try await text in textStream._throttle(for: .seconds(interval)) {
@@ -41,6 +45,7 @@ extension StreamService {
                 text,
                 queryType: queryType,
                 error: error,
+                skipIfUnchanged: true,
                 targetResult: targetResult,
                 targetGeneration: targetGeneration,
                 completion: completion
@@ -59,6 +64,7 @@ extension StreamService {
         queryType: EZQueryTextType,
         error: Error?,
         markStreamFinished: Bool = false,
+        skipIfUnchanged: Bool = false,
         targetResult: QueryResult? = nil,
         targetGeneration: UInt? = nil,
         completion: @escaping (QueryResult) -> ()
@@ -118,6 +124,15 @@ extension StreamService {
 
         if hideThinkTagContent {
             finalText = finalText.filterThinkTagContent().trim()
+        }
+
+        if skipIfUnchanged,
+           !markStreamFinished,
+           error == nil,
+           let existingResults = resultToUpdate.translatedResults,
+           existingResults.count == 1,
+           existingResults[0] == finalText {
+            return
         }
 
         // When this call is the one that marks the stream as finished (markStreamFinished: true),

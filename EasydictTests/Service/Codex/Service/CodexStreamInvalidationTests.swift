@@ -161,6 +161,80 @@ struct CodexStreamInvalidationTests {
         #expect(result.error == nil)
     }
 
+    @Test("streaming delivers high-frequency updates and skips duplicate hidden think snapshots")
+    func streamingDeliversPromptUpdatesAndSkipsDuplicateThinkSnapshots() async throws {
+        let service = ControlledStreamService()
+        #expect(service.streamThrottleInterval <= 0.05)
+        let source = service.source
+        let model = queryModel(text: "long paragraph")
+        let result = service.resetServiceResult()
+        result.isLoading = true
+        var snapshots: [(text: String, finished: Bool)] = []
+
+        service.startQueryStream(model) { updatedResult, _ in
+            snapshots.append((updatedResult.translatedText ?? "", updatedResult.isStreamFinished))
+        }
+        try await waitForSource(source, count: 1)
+
+        // First hidden <think> token emits one empty snapshot so the UI can show the stop button.
+        source.yield("<think>reasoning 1", index: 0)
+        try await waitForResult(result) { $0.translatedResults != nil && snapshots.count == 1 }
+        let countAfterFirstThink = snapshots.count
+        #expect(countAfterFirstThink == 1)
+        #expect(snapshots.first?.text == "")
+        #expect(snapshots.first?.finished == false)
+
+        // A subsequent hidden <think> token after the throttle window should not emit a duplicate "" snapshot.
+        try await Task.sleep(for: .milliseconds(55))
+        source.yield(" reasoning 2", index: 0)
+        try await Task.sleep(for: .milliseconds(55))
+        #expect(snapshots.count == countAfterFirstThink)
+
+        // Visible text updates arrive well within the sub-200ms frame budget instead of waiting 300ms.
+        source.yield("</think>\"第一句译文。", index: 0)
+        try await waitForResult(result) {
+            $0.translatedText == "\"第一句译文。" && snapshots.last?.text == "\"第一句译文。"
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let secondChunkStart = Date()
+        source.yield("第二句译文。\"", index: 0)
+        try await waitForResult(result, timeout: 0.25) {
+            $0.translatedText == "\"第一句译文。第二句译文。\""
+                && snapshots.last?.text == "\"第一句译文。第二句译文。\""
+        }
+        #expect(Date().timeIntervalSince(secondChunkStart) < 0.25)
+
+        source.finish(index: 0)
+        try await waitForResult(result) { $0.isStreamFinished && snapshots.last?.finished == true }
+        #expect(result.translatedText == "第一句译文。第二句译文。")
+        #expect(result.error == nil)
+        #expect(snapshots.last?.finished == true)
+    }
+
+    @Test("an empty completed stream reports noResult error")
+    func emptyCompletedStreamReportsNoResultError() async throws {
+        let service = ControlledStreamService()
+        let source = service.source
+        let result = service.resetServiceResult()
+        result.isLoading = true
+        let translateTask = Task {
+            try await service.translate("empty", from: .english, to: .simplifiedChinese)
+        }
+        try await waitForSource(source, count: 1)
+        source.finish(index: 0)
+
+        var thrownError: Error?
+        do {
+            _ = try await translateTask.value
+        } catch {
+            thrownError = error
+        }
+
+        #expect((thrownError as? QueryError)?.type == .noResult)
+        #expect(result.error?.type == .noResult)
+        #expect(result.isStreamFinished)
+    }
+
     @Test("an invalid managed model fails before authentication and stays registered for configuration invalidation")
     func invalidManagedModelRetainsRegistrationUntilConfigurationChanges() async throws {
         let service = CodexService()

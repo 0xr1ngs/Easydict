@@ -112,6 +112,23 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 @property (nonatomic, strong) EZQueryResult *result;
 @property (nonatomic, strong) NSButton *replaceTextButton;
 
+@property (nonatomic, weak, nullable) EZTranslationResultLabel *streamingResultLabel;
+@property (nonatomic, weak, nullable) EZAudioButton *audioButton;
+@property (nonatomic, weak, nullable) EZCopyButton *textCopyButton;
+@property (nonatomic, weak, nullable) EZOpenLinkButton *linkButton;
+@property (nonatomic, weak, nullable) EDMarkdownToggleButton *markdownToggleButton;
+
+@property (nonatomic, assign) BOOL canUpdateStreamingTextInPlace;
+@property (nonatomic, assign) BOOL renderedShowBigWord;
+@property (nonatomic, assign) BOOL renderedShowReplaceButton;
+@property (nonatomic, assign) BOOL renderedHasAnkiButton;
+@property (nonatomic, assign) BOOL renderedHasMarkdownToggleButton;
+@property (nonatomic, assign) CGFloat renderedFixedHeightAboveResultLabel;
+@property (nonatomic, assign) CGFloat renderedResultLabelExceptedWidth;
+@property (nonatomic, assign) CGFloat renderedTopInset;
+@property (nonatomic, assign) CGFloat renderedViewWidth;
+@property (nonatomic, assign) CGSize renderedResultLabelSize;
+
 @property (nonatomic, assign) CGFloat bottomViewHeight;
 
 @property (nonatomic, assign) CGFloat fontSizeRatio;
@@ -173,6 +190,12 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
     self.result = result;
     self.fontSizeRatio = MyConfiguration.shared.fontSizeRatio;
+    self.canUpdateStreamingTextInPlace = NO;
+    self.streamingResultLabel = nil;
+    self.audioButton = nil;
+    self.textCopyButton = nil;
+    self.linkButton = nil;
+    self.markdownToggleButton = nil;
 
     EZTranslateWordResult *wordResult = result.wordResult;
     WKWebView *webView = shouldRenderHTML ? result.webViewManager.webView : nil;
@@ -182,6 +205,11 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
     __block CGFloat height = 0;
     __block NSView *lastView = nil;
+    __block EZTranslationResultLabel *createdStreamingLabel = nil;
+    __block CGFloat fixedHeightAboveResultLabel = 0;
+    __block CGFloat resultLabelExceptedWidth = 0;
+    __block CGSize initialResultLabelSize = CGSizeZero;
+    BOOL didShowBigWord = NO;
     NSColor *typeTextColor = [NSColor mm_colorWithHexString:@"#7A7A7A"];
     NSFont *typeTextFont = [NSFont systemFontOfSize:13 * self.fontSizeRatio weight:NSFontWeightMedium];
     NSFont *textFont = typeTextFont;
@@ -231,6 +259,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
         BOOL showBigWord = result.wordResult || result.showBigWord;
         if (isShortWordLength && showBigWord) {
+            didShowBigWord = YES;
             EZLabel *bigWordLabel = [self makeResultTextLabel];
             [self addSubview:bigWordLabel];
             bigWordLabel.font = [NSFont systemFontOfSize:24 * self.fontSizeRatio weight:NSFontWeightSemibold];
@@ -332,10 +361,14 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
                         make.left.equalTo(explainLabel.mas_right);
                     }
 
+                    fixedHeightAboveResultLabel = height + topOffset;
+                    resultLabelExceptedWidth = exceptedWidth;
+                    initialResultLabelSize = labelSize;
                     height += (topOffset + labelSize.height);
                     //                MMLogInfo(@"height = %1.f", height);
                 }];
                 resultLabel.mas_key = @"resultLabel_normalResults";
+                createdStreamingLabel = resultLabel;
                 lastView = resultLabel;
             }
 
@@ -888,12 +921,125 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     }
 
     [self setupBottomToolBarButtons:result lastView:lastView height:height];
+
+    if (!shouldRenderHTML &&
+        !EZResultNeedsDictionaryHTMLHeight(result) &&
+        wordResult == nil &&
+        result.promptURL.length == 0 &&
+        result.errorMessage.length == 0 &&
+        !result.isCombinedOCRFailure &&
+        createdStreamingLabel != nil &&
+        self.width > resultLabelExceptedWidth) {
+        self.streamingResultLabel = createdStreamingLabel;
+        self.renderedShowBigWord = didShowBigWord;
+        self.renderedTopInset = result.translateResultsTopInset;
+        self.renderedFixedHeightAboveResultLabel = fixedHeightAboveResultLabel;
+        self.renderedResultLabelExceptedWidth = resultLabelExceptedWidth;
+        self.renderedResultLabelSize = initialResultLabelSize;
+        self.renderedViewWidth = self.width;
+        self.canUpdateStreamingTextInPlace = YES;
+    }
+}
+
+- (BOOL)updateStreamingResultInPlace:(EZQueryResult *)result {
+    if (!self.canUpdateStreamingTextInPlace ||
+        self.result != result ||
+        !self.streamingResultLabel ||
+        self.streamingResultLabel.superview != self) {
+        return NO;
+    }
+
+    if (EZResultShouldRenderDictionaryHTML(result) ||
+        EZResultNeedsDictionaryHTMLHeight(result) ||
+        result.wordResult != nil ||
+        result.promptURL.length > 0 ||
+        result.errorMessage.length > 0 ||
+        result.isCombinedOCRFailure ||
+        result.translatedResults.count == 0) {
+        return NO;
+    }
+
+    if (fabs(self.fontSizeRatio - MyConfiguration.shared.fontSizeRatio) >= 0.001 ||
+        self.width <= self.renderedResultLabelExceptedWidth ||
+        fabs(self.width - self.renderedViewWidth) >= EZLayoutGeometryTolerance_0_5) {
+        return NO;
+    }
+
+    BOOL isShortWordLength = result.queryText.length &&
+        [EZLanguageManager.shared isShortWordLength:result.queryText language:result.queryFromLanguage];
+    BOOL showBigWord = isShortWordLength && (result.wordResult != nil || result.showBigWord);
+    if (showBigWord != self.renderedShowBigWord ||
+        fabs(result.translateResultsTopInset - self.renderedTopInset) >= 0.001 ||
+        result.showReplaceButton != self.renderedShowReplaceButton) {
+        return NO;
+    }
+
+    BOOL hasTranslatedText = result.translatedText.length > 0;
+    BOOL shouldShowAnkiButton = MyConfiguration.shared.enableAnkiConnect &&
+        EZResultHasAnkiContent(result) &&
+        (result.wordResult || EZResultNeedsDictionaryHTMLHeight(result));
+    BOOL shouldShowMarkdownToggle = [self.service isStream] ||
+        (hasTranslatedText && !result.errorMessage.length && [EDMarkdownLabel containsMath:result.translatedText]);
+    if (shouldShowAnkiButton != self.renderedHasAnkiButton ||
+        shouldShowMarkdownToggle != self.renderedHasMarkdownToggleButton) {
+        return NO;
+    }
+
+    NSString *text = result.translatedText ?: NSLocalizedString(@"no_results_found", nil);
+    BOOL markdownEnabled = result.isMarkdownRenderingEnabled &&
+        ([self.service isStream] || [EDMarkdownLabel containsMath:text]);
+
+    EZTranslationResultLabel *resultLabel = self.streamingResultLabel;
+    CGSize labelSize = self.renderedResultLabelSize;
+    if (![resultLabel.text isEqualToString:text] || resultLabel.markdownEnabled != markdownEnabled) {
+        NSArray<NSValue *> *selectedRanges = resultLabel.selectedRanges;
+        resultLabel.markdownEnabled = markdownEnabled;
+        resultLabel.text = text;
+        [self restoreSelectedRanges:selectedRanges inLabel:resultLabel];
+
+        labelSize = [self labelSize:resultLabel exceptedWidth:self.renderedResultLabelExceptedWidth];
+        if (fabs(labelSize.width - self.renderedResultLabelSize.width) >= EZLayoutGeometryTolerance_0_5 ||
+            fabs(labelSize.height - self.renderedResultLabelSize.height) >= EZLayoutGeometryTolerance_0_5) {
+            self.renderedResultLabelSize = labelSize;
+            [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
+                make.size.mas_equalTo(labelSize).priorityHigh();
+            }];
+        }
+    }
+
+    self.audioButton.enabled = hasTranslatedText;
+    self.textCopyButton.enabled = hasTranslatedText || result.htmlString.length > 0;
+    self.linkButton.link = [self.service wordLink:result.queryModel];
+    self.replaceTextButton.enabled = hasTranslatedText;
+    self.markdownToggleButton.enabled = hasTranslatedText;
+    self.markdownToggleButton.markdownEnabled = result.isMarkdownRenderingEnabled;
+
+    _viewHeight = self.renderedFixedHeightAboveResultLabel + labelSize.height + self.bottomViewHeight;
+    return YES;
+}
+
+- (void)restoreSelectedRanges:(NSArray<NSValue *> *)selectedRanges inLabel:(NSTextView *)label {
+    if (selectedRanges.count == 0) {
+        return;
+    }
+    NSUInteger textLength = label.string.length;
+    NSMutableArray<NSValue *> *validRanges = [NSMutableArray arrayWithCapacity:selectedRanges.count];
+    for (NSValue *rangeValue in selectedRanges) {
+        NSRange range = rangeValue.rangeValue;
+        if (range.length > 0 && NSMaxRange(range) <= textLength) {
+            [validRanges addObject:rangeValue];
+        }
+    }
+    if (validRanges.count > 0) {
+        label.selectedRanges = validRanges;
+    }
 }
 
 /// Setup bottom tool bar buttons.
 - (void)setupBottomToolBarButtons:(EZQueryResult *)result lastView:(NSView *)lastView height:(CGFloat)height {
     EZAudioButton *audioButton = [[EZAudioButton alloc] init];
     [self addSubview:audioButton];
+    self.audioButton = audioButton;
 
     BOOL hasTranslatedText = result.translatedText.length > 0;
     audioButton.enabled = hasTranslatedText;
@@ -939,6 +1085,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
     EZCopyButton *textCopyButton = [[EZCopyButton alloc] init];
     [self addSubview:textCopyButton];
+    self.textCopyButton = textCopyButton;
     textCopyButton.enabled = hasTranslatedText | result.htmlString.length;
 
     [textCopyButton setClickBlock:^(EZButton *_Nonnull button) {
@@ -977,6 +1124,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
     EZOpenLinkButton *linkButton = [[EZOpenLinkButton alloc] init];
     [self addSubview:linkButton];
+    self.linkButton = linkButton;
 
     NSImage *linkImage = [NSImage ez_imageWithSymbolName:@"link"];
     linkButton.image = linkImage;
@@ -1023,10 +1171,12 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     }];
 
     NSView *rightmostButton = result.showReplaceButton ? (NSView *)replaceTextButton : (NSView *)linkButton;
+    self.renderedShowReplaceButton = result.showReplaceButton;
 
     BOOL shouldShowAnkiButton = MyConfiguration.shared.enableAnkiConnect &&
                                 EZResultHasAnkiContent(result) &&
                                 (result.wordResult || EZResultNeedsDictionaryHTMLHeight(result));
+    self.renderedHasAnkiButton = shouldShowAnkiButton;
     if (shouldShowAnkiButton) {
         EZSymbolImageButton *ankiButton = [EZSymbolImageButton buttonWithSybolImageName:AnkiConnectClient.addNoteButtonSymbolName];
         [self addSubview:ankiButton];
@@ -1058,10 +1208,13 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         rightmostButton = ankiButton;
     }
 
+    self.renderedHasMarkdownToggleButton = NO;
     if ([self.service isStream] || (hasTranslatedText && !result.errorMessage.length
                                    && [EDMarkdownLabel containsMath:result.translatedText])) {
         EDMarkdownToggleButton *markdownToggleButton = [[EDMarkdownToggleButton alloc] init];
         [self addSubview:markdownToggleButton];
+        self.markdownToggleButton = markdownToggleButton;
+        self.renderedHasMarkdownToggleButton = YES;
         markdownToggleButton.markdownEnabled = result.isMarkdownRenderingEnabled;
         markdownToggleButton.enabled = hasTranslatedText;
         markdownToggleButton.mas_key = @"result_markdownToggleButton";

@@ -191,65 +191,14 @@ public class StreamService: QueryService {
             if result == nil { result = activeResult }
             return (activeResult, resultGeneration)
         }
-        let queryResultStream = streamTranslate(
+        return throttledTranslateStream(
             text: text,
             from: from,
             to: to,
             targetResult: activeResult,
-            targetGeneration: activeGeneration
+            targetGeneration: activeGeneration,
+            interval: streamThrottleInterval
         )
-        let textStream = queryResultStreamToTextStream(queryResultStream)
-
-        return AsyncThrowingStream { [weak self] continuation in
-            let task = Task {
-                guard let self else {
-                    continuation.finish()
-                    return
-                }
-
-                var didYieldError = false
-
-                do {
-                    try await self.throttleUpdateResultText(
-                        textStream,
-                        queryType: self.supportedQueryType(),
-                        error: nil,
-                        targetResult: activeResult,
-                        targetGeneration: activeGeneration
-                    ) { result in
-                        if result.error != nil {
-                            didYieldError = true
-                        }
-                        continuation.yield(result)
-                    }
-                    continuation.finish()
-                } catch is CancellationError {
-                    self.updateResultLock.withLock {
-                        guard self.resultGeneration == activeGeneration else { return }
-                        activeResult.isStreamFinished = true
-                        activeResult.isLoading = false
-                        activeResult.error = nil
-                        continuation.yield(activeResult)
-                    }
-                    continuation.finish()
-                } catch {
-                    self.updateResultLock.withLock {
-                        guard self.resultGeneration == activeGeneration else {
-                            continuation.finish()
-                            return
-                        }
-                        if !didYieldError {
-                            if activeResult.error == nil {
-                                activeResult.error = QueryError.queryError(from: error)
-                            }
-                            continuation.yield(activeResult)
-                        }
-                        continuation.finish(throwing: error)
-                    }
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 
     public override func apiKeyRequirement() -> ServiceAPIKeyRequirement {
@@ -263,6 +212,9 @@ public class StreamService: QueryService {
     // MARK: Internal
 
     let mustOverride = "This property or method must be overridden by a subclass"
+
+    /// Coalesces rapid token deltas into ~25 FPS UI updates while keeping text delivery smooth.
+    let streamThrottleInterval: TimeInterval = 0.04
 
     var cancellables: Set<AnyCancellable> = []
 

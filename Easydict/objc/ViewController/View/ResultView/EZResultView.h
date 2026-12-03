@@ -33,6 +33,9 @@ static const CGFloat EZResultViewMiniHeight = 30;
 - (void)updateLoadingAnimation;
 - (void)updateExpandedState;
 
+/// Updates an active streaming result in place when the existing subview hierarchy can be reused.
+- (BOOL)updateStreamingResultIfPossible:(EZQueryResult *)result;
+
 @end
 
 NS_ASSUME_NONNULL_END

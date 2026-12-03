@@ -220,6 +220,53 @@ struct ReverseTranslationTests {
         #expect(renderedTexts.contains("Updated output."))
     }
 
+    @Test("Streaming updates reuse existing result subviews in place while growing height")
+    func streamingUpdatesReuseExistingSubviewsInPlace() throws {
+        let cellType = try #require(NSClassFromString("EZResultView") as? NSView.Type)
+        let cell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        let service = ReverseTranslationService()
+        service.streaming = true
+        let result = QueryResult()
+        service.result = result
+        result.translatedResults = ["第一段简短译文。"]
+        result.isShowing = true
+        result.isStreamFinished = false
+
+        cell.setValue(service, forKey: "service")
+        cell.setValue(result, forKey: "result")
+
+        let body = try #require(cell.value(forKey: "wordResultView") as? NSView)
+        let stopButton = try #require(cell.value(forKey: "stopButton") as? NSView)
+        let initialSubviews = body.subviews.map(ObjectIdentifier.init)
+        let initialHeight = result.viewHeight
+        #expect(!initialSubviews.isEmpty)
+        #expect(!stopButton.isHidden)
+
+        let selector = NSSelectorFromString("updateStreamingResultIfPossible:")
+        let method = try #require(class_getInstanceMethod(cellType, selector))
+        typealias UpdateStreamingIMP = @convention(c) (AnyObject, Selector, AnyObject) -> ObjCBool
+        let updateInPlace = unsafeBitCast(method_getImplementation(method), to: UpdateStreamingIMP.self)
+
+        let longStreamingText = String(
+            repeating: "这是一段连续增长的长文本流式译文，用于验证原地刷新复用视图且高度平滑增长。",
+            count: 6
+        )
+        result.translatedResults = [longStreamingText]
+        #expect(updateInPlace(cell, selector, result).boolValue)
+        #expect(body.subviews.map(ObjectIdentifier.init) == initialSubviews)
+        #expect(result.viewHeight > initialHeight)
+        let updatedTexts = body.subviews.compactMap { ($0 as? NSTextView)?.string }
+        #expect(updatedTexts.contains(longStreamingText))
+
+        result.isStreamFinished = true
+        #expect(updateInPlace(cell, selector, result).boolValue)
+        #expect(stopButton.isHidden)
+        #expect(body.subviews.map(ObjectIdentifier.init) == initialSubviews)
+
+        result.error = QueryError(type: .api)
+        #expect(!updateInPlace(cell, selector, result).boolValue)
+    }
+
     // MARK: Private
 
     private func makeResultUnavailable(
@@ -319,6 +366,8 @@ private final class ReverseTranslationService: QueryService {
     var streaming = false
 
     override func serviceType() -> ServiceType { .apple }
+
+    override func name() -> String { "Reverse Translation" }
 
     override func isStream() -> Bool { streaming }
 }

@@ -26,6 +26,39 @@
 - (CGFloat)ez_getTextViewHeightDesignatedWidth:(CGFloat)width {
     CGSize textContainerInset = self.textContainerInset;
     CGFloat renderWidth = width - textContainerInset.width * 2;
+    if (renderWidth <= 0) {
+        return textContainerInset.height * 2;
+    }
+
+    // Standalone labels can measure directly through their attached TextKit stack
+    // instead of cloning NSTextStorage and NSLayoutManager on every streaming tick.
+    if (!self.enclosingScrollView && self.layoutManager && self.textContainer && self.textStorage) {
+        NSTextContainer *textContainer = self.textContainer;
+        NSLayoutManager *layoutManager = self.layoutManager;
+        if (self.frame.size.width > 0 &&
+            !textContainer.heightTracksTextView &&
+            fabs(textContainer.containerSize.width - renderWidth) < 0.01) {
+            [layoutManager glyphRangeForTextContainer:textContainer];
+            CGFloat usedHeight = ceil([layoutManager usedRectForTextContainer:textContainer].size.height);
+            return usedHeight + textContainerInset.height * 2;
+        }
+
+        BOOL oldTracksWidth = textContainer.widthTracksTextView;
+        BOOL oldTracksHeight = textContainer.heightTracksTextView;
+        CGSize oldContainerSize = textContainer.containerSize;
+        textContainer.widthTracksTextView = NO;
+        textContainer.heightTracksTextView = NO;
+        textContainer.containerSize = CGSizeMake(renderWidth, CGFLOAT_MAX);
+        [layoutManager glyphRangeForTextContainer:textContainer];
+        CGFloat usedHeight = ceil([layoutManager usedRectForTextContainer:textContainer].size.height);
+        textContainer.widthTracksTextView = oldTracksWidth;
+        textContainer.heightTracksTextView = oldTracksHeight;
+        if (self.frame.size.width > 0 && oldTracksWidth) {
+            textContainer.containerSize = oldContainerSize;
+        }
+        return usedHeight + textContainerInset.height * 2;
+    }
+
     CGFloat height = [self getTextContainerHeightDesignatedWidth:renderWidth];
     height += textContainerInset.height * 2;
     

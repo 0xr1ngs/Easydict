@@ -28,6 +28,7 @@ static NSString *const EZResultViewId = @"EZResultViewId";
 
 static NSString *const EZColumnId = @"EZColumnId";
 static NSTimeInterval const EZWindowHeightCoalescingInterval = 0.08;
+static NSTimeInterval const EZWindowHeightStreamingCoalescingInterval = 0.016;
 static NSTimeInterval const EZWindowHeightAnimationDuration = 0.18;
 
 static NSString *const kDCSActiveDictionariesChangedDistributedNotification = @"kDCSActiveDictionariesChangedDistributedNotification";
@@ -670,7 +671,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
                                         ocrCompletion:ocrCompletion
                                           stateUpdate:^(EZQueryResult *result) {
             mm_strongify(self);
-            [self updateCellWithResult:result reloadData:YES];
+            [self updateCellForResult:result service:combinedService];
         }
                                           translation:^(EZQueryResult *result, NSError *error) {
             mm_strongify(self);
@@ -1025,7 +1026,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     }
 
     //        MMLogInfo(@"update service: %@, %@", service.serviceType, result);
-    [self updateCellWithResult:result reloadData:YES];
+    [self updateCellForResult:result service:service];
 
     if (service == self.firstService) {
         BOOL shouldRecord = !service.isStream || result.isStreamFinished;
@@ -1220,6 +1221,32 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     [self updateCellWithResults:allResults reloadData:YES completionHandler:completionHandler];
 }
 
+
+- (void)updateCellForResult:(EZQueryResult *)result service:(nullable EZQueryService *)service {
+    if (!result) {
+        return;
+    }
+    dispatch_block_on_main_safely(^{
+        BOOL isFinished = YES;
+        if (result.isShowing && result.htmlString.length) {
+            isFinished = result.webViewManager.wordResultViewHeight > 0;
+        }
+        if (!result.isCombinedOCRInProgress) {
+            result.isLoading = !isFinished;
+        }
+
+        EZQueryService *resolvedService = service ?: [self serviceWithType:result.serviceTypeWithUniqueIdentifier];
+        EZResultView *resultView = [self resultCellOfResult:result];
+        if (resultView &&
+            resolvedService &&
+            resultView.service == resolvedService &&
+            [resultView updateStreamingResultIfPossible:result]) {
+            [self updateCellWithResult:result reloadData:NO];
+        } else {
+            [self updateCellWithResult:result reloadData:YES];
+        }
+    });
+}
 
 - (void)updateCellWithResult:(EZQueryResult *)result reloadData:(BOOL)reloadData {
     if (result) {
@@ -1932,6 +1959,22 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 
 #pragma mark - Update Window Height
 
+- (BOOL)hasActiveStreamingLayout {
+    for (EZQueryService *service in self.services) {
+        EZQueryResult *result = service.result;
+        if (!result.isShowing) {
+            continue;
+        }
+        if (result.isCombinedOCRInProgress) {
+            return YES;
+        }
+        if (service.isStream && !result.isStreamFinished && result.hasShowingResult) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 - (void)updateWindowHeight {
     dispatch_block_on_main_safely(^{
         self.needsWindowHeightUpdate = YES;
@@ -1945,12 +1988,16 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             return;
         }
 
+        NSTimeInterval coalescingInterval = [self hasActiveStreamingLayout]
+            ? EZWindowHeightStreamingCoalescingInterval
+            : EZWindowHeightCoalescingInterval;
+
         // A fixed deadline merges bursts without starving continuous streams.
         self.windowHeightUpdateScheduled = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(EZWindowHeightCoalescingInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(coalescingInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             self.windowHeightUpdateScheduled = NO;
             if (!self.isUpdatingWindowFrameInternally && self.needsWindowHeightUpdate) {
-                [self applyWindowHeight];
+                [self applyWindowHeightAnimated:![self hasActiveStreamingLayout]];
             }
         });
     });
@@ -2044,7 +2091,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         }
         if (self.needsWindowHeightUpdate || contentHeightChanged) {
             // Updates received during the animation have already been coalesced.
-            [self applyWindowHeight];
+            [self applyWindowHeightAnimated:![self hasActiveStreamingLayout]];
         }
     }];
 }

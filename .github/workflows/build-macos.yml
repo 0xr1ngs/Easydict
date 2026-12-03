@@ -1,19 +1,22 @@
 name: macOS Build
 
 on:
+  push:
+    branches: ["**"]
   pull_request:
     branches: [dev, main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-macos-pr-${{ github.event.pull_request.number }}
+  group: build-macos-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build (macOS)
+  test:
+    name: Test (macOS Debug)
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
@@ -22,19 +25,140 @@ jobs:
           persist-credentials: false
 
       - name: Show build environment
+        id: toolchain
         run: |
           xcodebuild -version
           xcrun swiftc --version
           sw_vers -productVersion
+          xcode_version="$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
+          echo "xcode_version=$xcode_version" >> "$GITHUB_OUTPUT"
 
-      - name: Build Easydict
+      - name: Cache Swift package sources
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/swift-package-sources
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-xcode-${{ steps.toolchain.outputs.xcode_version }}-${{ hashFiles('Easydict.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ runner.arch }}-xcode-${{ steps.toolchain.outputs.xcode_version }}-
+
+      - name: Run targeted unit tests
+        run: |
+          # Remove restricted entitlement requiring a paid provisioning profile on ad-hoc CI runners.
+          plutil -remove 'com\.apple\.developer\.background-tasks\.continued-processing\.inference' \
+            Easydict/App/Easydict-debug.entitlements || true
+
+          xcodebuild test \
+            -workspace Easydict.xcworkspace \
+            -scheme Easydict \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/EasydictDebug" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/swift-package-sources" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -only-testing:EasydictTests/CodexStreamInvalidationTests \
+            -only-testing:EasydictTests/ReverseTranslationTests \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            EASYDICT_RELEASE_PACKAGING=YES
+
+  build:
+    name: Build & Package (macOS Release)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Show build environment
+        id: toolchain
+        run: |
+          xcodebuild -version
+          xcrun swiftc --version
+          sw_vers -productVersion
+          xcode_version="$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
+          echo "xcode_version=$xcode_version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Swift package sources
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/swift-package-sources
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-xcode-${{ steps.toolchain.outputs.xcode_version }}-${{ hashFiles('Easydict.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ runner.arch }}-xcode-${{ steps.toolchain.outputs.xcode_version }}-
+
+      - name: Build Release Easydict.app
         run: |
           xcodebuild build \
             -workspace Easydict.xcworkspace \
             -scheme Easydict \
-            -configuration Debug \
+            -configuration Release \
             -destination 'generic/platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/EasydictBuild" \
+            -derivedDataPath "$RUNNER_TEMP/EasydictRelease" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/swift-package-sources" \
+            -onlyUsePackageVersionsFromResolvedFile \
             ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            DEPLOYMENT_POSTPROCESSING=YES \
+            ENABLE_DEBUG_DYLIB=NO \
             EASYDICT_RELEASE_PACKAGING=YES \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Ad-hoc sign and archive app bundle
+        run: |
+          APP_PATH="$RUNNER_TEMP/EasydictRelease/Build/Products/Release/Easydict.app"
+          test -d "$APP_PATH"
+
+          cat << 'PLIST' > "$RUNNER_TEMP/adhoc-entitlements.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.automation.apple-events</key>
+            <true/>
+            <key>com.apple.security.cs.allow-jit</key>
+            <true/>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$RUNNER_TEMP/adhoc-entitlements.plist"
+
+          SPARKLE_ROOT="$APP_PATH/Contents/Frameworks/Sparkle.framework/Versions/Current"
+          if [ -d "$SPARKLE_ROOT" ]; then
+            for xpc in "$SPARKLE_ROOT/XPCServices"/*.xpc; do
+              [ -e "$xpc" ] || continue
+              codesign --force --sign - "$xpc"
+            done
+            if [ -d "$SPARKLE_ROOT/Updater.app" ]; then
+              codesign --force --sign - "$SPARKLE_ROOT/Updater.app"
+            fi
+            if [ -f "$SPARKLE_ROOT/Autoupdate" ]; then
+              codesign --force --sign - "$SPARKLE_ROOT/Autoupdate"
+            fi
+          fi
+
+          if [ -d "$APP_PATH/Contents/Frameworks" ]; then
+            for item in "$APP_PATH/Contents/Frameworks"/*; do
+              [ -e "$item" ] || continue
+              codesign --force --sign - "$item"
+            done
+          fi
+          if [ -d "$APP_PATH/Contents/PlugIns" ]; then
+            for item in "$APP_PATH/Contents/PlugIns"/*; do
+              [ -e "$item" ] || continue
+              codesign --force --sign - "$item"
+            done
+          fi
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/adhoc-entitlements.plist" "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$RUNNER_TEMP/Easydict-macOS-arm64.zip"
+
+      - name: Upload Easydict app bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Easydict-macOS-arm64
+          path: ${{ runner.temp }}/Easydict-macOS-arm64.zip
+          if-no-files-found: error
+          retention-days: 14
