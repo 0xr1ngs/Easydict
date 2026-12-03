@@ -380,6 +380,9 @@
     if (!self.service || self.result != result || EZResultNeedsDictionaryHTMLHeight(result)) {
         return NO;
     }
+    if (self.width > 0 && fabs(self.wordResultView.width - self.width) >= EZLayoutGeometryTolerance_0_5) {
+        self.wordResultView.width = self.width;
+    }
     if (![self.wordResultView updateStreamingResultInPlace:result]) {
         return NO;
     }

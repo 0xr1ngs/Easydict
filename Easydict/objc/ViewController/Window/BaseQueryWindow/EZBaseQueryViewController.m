@@ -28,7 +28,6 @@ static NSString *const EZResultViewId = @"EZResultViewId";
 
 static NSString *const EZColumnId = @"EZColumnId";
 static NSTimeInterval const EZWindowHeightCoalescingInterval = 0.08;
-static NSTimeInterval const EZWindowHeightStreamingCoalescingInterval = 0.016;
 static NSTimeInterval const EZWindowHeightAnimationDuration = 0.18;
 
 static NSString *const kDCSActiveDictionariesChangedDistributedNotification = @"kDCSActiveDictionariesChangedDistributedNotification";
@@ -1299,17 +1298,31 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             [self.tableView reloadDataForRowIndexes:rowIndexes columnIndexes:[NSIndexSet indexSetWithIndex:0]];
         }
 
-        [self updateRowHeightsWithoutAnimation:rowIndexes];
-        [self updateWindowHeight];
+        if ([self hasActiveStreamingLayout]) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            BOOL rowHeightsChanged = [self updateRowHeightsWithoutAnimation:rowIndexes];
+            if (reloadData || rowHeightsChanged || self.needsWindowHeightUpdate) {
+                if (!self.isUpdatingWindowFrameInternally) {
+                    [self applyWindowHeightAnimated:NO];
+                } else {
+                    self.needsWindowHeightUpdate = YES;
+                }
+            }
+            [CATransaction commit];
+        } else {
+            [self updateRowHeightsWithoutAnimation:rowIndexes];
+            [self updateWindowHeight];
+        }
         if (completionHandler) {
             completionHandler();
         }
     });
 }
 
-- (void)updateRowHeightsWithoutAnimation:(NSIndexSet *)rowIndexes {
+- (BOOL)updateRowHeightsWithoutAnimation:(NSIndexSet *)rowIndexes {
     if (self.isUpdatingRowHeights) {
-        return;
+        return NO;
     }
     self.isUpdatingRowHeights = YES;
     NSMutableIndexSet *changedRows = [NSMutableIndexSet indexSet];
@@ -1322,13 +1335,15 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             [changedRows addIndex:row];
         }
     }];
-    if (changedRows.count) {
+    BOOL didChange = changedRows.count > 0;
+    if (didChange) {
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
             context.duration = 0;
             [self.tableView noteHeightOfRowsWithIndexesChanged:changedRows];
         } completionHandler:nil];
     }
     self.isUpdatingRowHeights = NO;
+    return didChange;
 }
 
 - (void)updateQueryCell {
@@ -1988,13 +2003,14 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             return;
         }
 
-        NSTimeInterval coalescingInterval = [self hasActiveStreamingLayout]
-            ? EZWindowHeightStreamingCoalescingInterval
-            : EZWindowHeightCoalescingInterval;
+        if ([self hasActiveStreamingLayout]) {
+            [self applyWindowHeightAnimated:NO];
+            return;
+        }
 
         // A fixed deadline merges bursts without starving continuous streams.
         self.windowHeightUpdateScheduled = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(coalescingInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(EZWindowHeightCoalescingInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             self.windowHeightUpdateScheduled = NO;
             if (!self.isUpdatingWindowFrameInternally && self.needsWindowHeightUpdate) {
                 [self applyWindowHeightAnimated:![self hasActiveStreamingLayout]];

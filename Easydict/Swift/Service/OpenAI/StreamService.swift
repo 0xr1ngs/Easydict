@@ -213,8 +213,8 @@ public class StreamService: QueryService {
 
     let mustOverride = "This property or method must be overridden by a subclass"
 
-    /// Coalesces rapid token deltas into ~25 FPS UI updates while keeping text delivery smooth.
-    let streamThrottleInterval: TimeInterval = 0.04
+    /// Coalesces sub-frame bursts at ~120 FPS so fast local/remote streams render token-by-token.
+    let streamThrottleInterval: TimeInterval = 0.008
 
     var cancellables: Set<AnyCancellable> = []
 

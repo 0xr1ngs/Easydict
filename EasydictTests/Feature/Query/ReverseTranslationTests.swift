@@ -254,9 +254,16 @@ struct ReverseTranslationTests {
         result.translatedResults = [longStreamingText]
         #expect(updateInPlace(cell, selector, result).boolValue)
         #expect(body.subviews.map(ObjectIdentifier.init) == initialSubviews)
-        #expect(result.viewHeight > initialHeight)
+        let wideStreamingHeight = result.viewHeight
+        #expect(wideStreamingHeight > initialHeight)
         let updatedTexts = body.subviews.compactMap { ($0 as? NSTextView)?.string }
         #expect(updatedTexts.contains(longStreamingText))
+
+        // Shrinking column width when a vertical scroller appears must still update in place.
+        cell.setFrameSize(NSSize(width: 489, height: 300))
+        #expect(updateInPlace(cell, selector, result).boolValue)
+        #expect(body.subviews.map(ObjectIdentifier.init) == initialSubviews)
+        #expect(result.viewHeight >= wideStreamingHeight)
 
         result.isStreamFinished = true
         #expect(updateInPlace(cell, selector, result).boolValue)

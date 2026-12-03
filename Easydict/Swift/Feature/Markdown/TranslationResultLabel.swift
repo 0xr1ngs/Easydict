@@ -13,34 +13,40 @@ final class TranslationResultLabel: MarkdownLabel {
     // MARK: Internal
 
     override func updateDisplayedText() {
-        super.updateDisplayedText()
-        guard let textStorage, textStorage.length > 0 else { return }
+        guard let textStorage else {
+            super.updateDisplayedText()
+            return
+        }
 
-        // Work from a snapshot so paragraph edits preserve all inline rendering attributes.
-        let rendered = NSAttributedString(attributedString: textStorage)
-        let text = rendered.string as NSString
+        // Batch base Markdown/plain rendering and paragraph alignment into one TextKit edit pass.
         textStorage.beginEditing()
-        text.enumerateSubstrings(
-            in: NSRange(location: 0, length: text.length),
-            options: [.byParagraphs, .substringNotRequired]
-        ) { _, _, paragraphRange, _ in
-            let original = rendered.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil)
-                as? NSParagraphStyle ?? .default
-            let style = original.mutableCopy() as! NSMutableParagraphStyle
-            guard style.alignment != .center else { return }
-            let isCode = rendered.attribute(.markdownCodeBlock, at: paragraphRange.location, effectiveRange: nil)
-                as? Bool ?? false
-            // Natural alignment can follow the app locale. Resolve content explicitly so
-            // a short final Urdu line aligns with the paragraph's right edge.
-            let direction = isCode ? NSWritingDirection.leftToRight : Self.writingDirection(
-                in: text,
-                range: paragraphRange
-            )
-            if style.alignment == .natural {
-                style.alignment = direction == .rightToLeft ? .right : .left
+        super.updateDisplayedText()
+        if textStorage.length > 0 {
+            // Work from a snapshot so paragraph edits preserve all inline rendering attributes.
+            let rendered = NSAttributedString(attributedString: textStorage)
+            let text = rendered.string as NSString
+            text.enumerateSubstrings(
+                in: NSRange(location: 0, length: text.length),
+                options: [.byParagraphs, .substringNotRequired]
+            ) { _, _, paragraphRange, _ in
+                let original = rendered.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil)
+                    as? NSParagraphStyle ?? .default
+                let style = original.mutableCopy() as! NSMutableParagraphStyle
+                guard style.alignment != .center else { return }
+                let isCode = rendered.attribute(.markdownCodeBlock, at: paragraphRange.location, effectiveRange: nil)
+                    as? Bool ?? false
+                // Natural alignment can follow the app locale. Resolve content explicitly so
+                // a short final Urdu line aligns with the paragraph's right edge.
+                let direction = isCode ? NSWritingDirection.leftToRight : Self.writingDirection(
+                    in: text,
+                    range: paragraphRange
+                )
+                if style.alignment == .natural {
+                    style.alignment = direction == .rightToLeft ? .right : .left
+                }
+                style.baseWritingDirection = direction
+                textStorage.addAttribute(.paragraphStyle, value: style, range: paragraphRange)
             }
-            style.baseWritingDirection = direction
-            textStorage.addAttribute(.paragraphStyle, value: style, range: paragraphRange)
         }
         textStorage.endEditing()
     }

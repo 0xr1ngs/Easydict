@@ -142,7 +142,7 @@ private final class OCRTranslationStreamBuffer: @unchecked Sendable {
     func append(_ delta: String, flush: Bool = false) {
         lock.withLock {
             text += delta
-            guard flush || Date().timeIntervalSince(lastUpdate) >= 0.04 else { return }
+            guard flush || Date().timeIntervalSince(lastUpdate) >= 0.016 else { return }
             lastUpdate = Date()
             let progress = OCRTranslationProgress(text)
             if !progress.original.utf8.elementsEqual(original.utf8) || (progress.originalComplete && !sourceComplete) {

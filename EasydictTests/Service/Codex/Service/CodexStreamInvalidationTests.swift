@@ -164,7 +164,7 @@ struct CodexStreamInvalidationTests {
     @Test("streaming delivers high-frequency updates and skips duplicate hidden think snapshots")
     func streamingDeliversPromptUpdatesAndSkipsDuplicateThinkSnapshots() async throws {
         let service = ControlledStreamService()
-        #expect(service.streamThrottleInterval <= 0.05)
+        #expect(service.streamThrottleInterval <= 0.01)
         let source = service.source
         let model = queryModel(text: "long paragraph")
         let result = service.resetServiceResult()

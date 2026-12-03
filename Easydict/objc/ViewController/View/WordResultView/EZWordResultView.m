@@ -960,8 +960,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     }
 
     if (fabs(self.fontSizeRatio - MyConfiguration.shared.fontSizeRatio) >= 0.001 ||
-        self.width <= self.renderedResultLabelExceptedWidth ||
-        fabs(self.width - self.renderedViewWidth) >= EZLayoutGeometryTolerance_0_5) {
+        self.width <= self.renderedResultLabelExceptedWidth) {
         return NO;
     }
 
@@ -990,13 +989,17 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         ([self.service isStream] || [EDMarkdownLabel containsMath:text]);
 
     EZTranslationResultLabel *resultLabel = self.streamingResultLabel;
+    BOOL widthChanged = fabs(self.width - self.renderedViewWidth) >= EZLayoutGeometryTolerance_0_5;
+    BOOL contentChanged = ![resultLabel.text isEqualToString:text] || resultLabel.markdownEnabled != markdownEnabled;
     CGSize labelSize = self.renderedResultLabelSize;
-    if (![resultLabel.text isEqualToString:text] || resultLabel.markdownEnabled != markdownEnabled) {
+    if (contentChanged) {
         NSArray<NSValue *> *selectedRanges = resultLabel.selectedRanges;
         resultLabel.markdownEnabled = markdownEnabled;
         resultLabel.text = text;
         [self restoreSelectedRanges:selectedRanges inLabel:resultLabel];
-
+    }
+    if (contentChanged || widthChanged) {
+        self.renderedViewWidth = self.width;
         labelSize = [self labelSize:resultLabel exceptedWidth:self.renderedResultLabelExceptedWidth];
         if (fabs(labelSize.width - self.renderedResultLabelSize.width) >= EZLayoutGeometryTolerance_0_5 ||
             fabs(labelSize.height - self.renderedResultLabelSize.height) >= EZLayoutGeometryTolerance_0_5) {
