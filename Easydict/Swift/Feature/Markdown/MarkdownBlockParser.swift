@@ -28,6 +28,117 @@ struct MarkdownBlockParser {
         parse(source.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n"), depth: 0)
     }
 
+    /// Splits `source` into a block-complete prefix and a trailing active suffix at a safe
+    /// blank-line boundary outside code fences, display math, and continuing list blocks.
+    func splitStablePrefix(in source: String) -> (prefix: String, tail: String)? {
+        guard !source.isEmpty else { return nil }
+
+        var openFence: (marker: Character, count: Int)?
+        var openMathClose: String?
+        var hasNonEmptyBeforeBlank = false
+        var currentBlockIsList = false
+        var awaitingTailAfterBlank = false
+        var pendingSplitIndex: String.Index?
+        var pendingSplitPrecededByList = false
+        var latestValidSplitIndex: String.Index?
+
+        var lineStart = source.startIndex
+        while lineStart < source.endIndex {
+            // In Swift, CRLF (`\r\n`) is a single Character grapheme cluster.
+            let newlineIndex = source[lineStart...].firstIndex(where: { $0 == "\n" || $0 == "\r\n" }) ?? source.endIndex
+            let nextLineStart = newlineIndex < source.endIndex ? source.index(after: newlineIndex) : source.endIndex
+            let rawLine = String(source[lineStart ..< newlineIndex])
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+
+            if let fence = openFence {
+                let run = trimmed.prefix(while: { $0 == fence.marker })
+                if run.count >= fence.count, trimmed.dropFirst(run.count).isEmpty {
+                    openFence = nil
+                }
+                hasNonEmptyBeforeBlank = true
+                awaitingTailAfterBlank = false
+                lineStart = nextLineStart
+                continue
+            }
+
+            if let closeMarker = openMathClose {
+                if let closeRange = rawLine.range(of: closeMarker),
+                   rawLine[closeRange.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty {
+                    openMathClose = nil
+                }
+                hasNonEmptyBeforeBlank = true
+                awaitingTailAfterBlank = false
+                lineStart = nextLineStart
+                continue
+            }
+
+            if trimmed.isEmpty {
+                if hasNonEmptyBeforeBlank, !awaitingTailAfterBlank {
+                    pendingSplitIndex = nextLineStart
+                    pendingSplitPrecededByList = currentBlockIsList
+                    awaitingTailAfterBlank = true
+                } else if awaitingTailAfterBlank {
+                    // Advance past consecutive blank lines so the tail always starts on content.
+                    pendingSplitIndex = nextLineStart
+                }
+                lineStart = nextLineStart
+                continue
+            }
+
+            if awaitingTailAfterBlank, let splitIndex = pendingSplitIndex {
+                let isListContinuation = pendingSplitPrecededByList
+                    && (indentation(rawLine) > 0 || listItem(rawLine) != nil)
+                if !isListContinuation {
+                    latestValidSplitIndex = splitIndex
+                    currentBlockIsList = false
+                }
+                awaitingTailAfterBlank = false
+            }
+
+            let isIndentedInsideList = currentBlockIsList && indentation(rawLine) > 0
+            if let fence = fenceStart(trimmed) {
+                openFence = fence
+                if !isIndentedInsideList {
+                    currentBlockIsList = false
+                }
+            } else if trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[") {
+                let open = trimmed.hasPrefix("$$") ? "$$" : "\\["
+                let close = trimmed.hasPrefix("$$") ? "$$" : "\\]"
+                let afterOpen = trimmed.dropFirst(open.count)
+                if let closeRange = afterOpen.range(of: close) {
+                    if !afterOpen[closeRange.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty,
+                       !isIndentedInsideList {
+                        currentBlockIsList = false
+                    } else if !isIndentedInsideList {
+                        currentBlockIsList = false
+                    }
+                } else {
+                    openMathClose = close
+                    if !isIndentedInsideList {
+                        currentBlockIsList = false
+                    }
+                }
+            } else if listItem(rawLine) != nil {
+                currentBlockIsList = true
+            } else if isIndentedInsideList {
+                currentBlockIsList = true
+            } else {
+                currentBlockIsList = false
+            }
+
+            hasNonEmptyBeforeBlank = true
+            lineStart = nextLineStart
+        }
+
+        guard let splitIndex = latestValidSplitIndex,
+              splitIndex > source.startIndex,
+              splitIndex < source.endIndex
+        else {
+            return nil
+        }
+        return (String(source[..<splitIndex]), String(source[splitIndex...]))
+    }
+
     func containsMarkdown(_ source: String) -> Bool {
         let inline = MarkdownInlineRenderer(codeBackground: .clear)
         return parse(source).contains { block in

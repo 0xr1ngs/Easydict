@@ -8,6 +8,7 @@
 
 #import "EZBaseQueryViewController.h"
 #import <Easydict-Swift.h>
+#import <QuartzCore/QuartzCore.h>
 #import "EZQueryView.h"
 #import "EZResultView.h"
 #import "EZSelectLanguageCell.h"
@@ -29,8 +30,22 @@ static NSString *const EZResultViewId = @"EZResultViewId";
 static NSString *const EZColumnId = @"EZColumnId";
 static NSTimeInterval const EZWindowHeightCoalescingInterval = 0.08;
 static NSTimeInterval const EZWindowHeightAnimationDuration = 0.18;
+static CGFloat const EZStreamingWindowHeightSmoothingSpeed = 16.0;
 
 static NSString *const kDCSActiveDictionariesChangedDistributedNotification = @"kDCSActiveDictionariesChangedDistributedNotification";
+
+@interface EZDisplayLinkProxy : NSObject
+@property (nonatomic, copy) void (^stepHandler)(void);
+- (void)step;
+@end
+
+@implementation EZDisplayLinkProxy
+- (void)step {
+    if (self.stepHandler) {
+        self.stepHandler();
+    }
+}
+@end
 
 /// Execute block on main thread safely.
 static void dispatch_block_on_main_safely(dispatch_block_t block) {
@@ -78,6 +93,13 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 @property (nonatomic, assign) BOOL needsWindowHeightUpdate;
 @property (nonatomic, assign) BOOL isUpdatingRowHeights;
 @property (nonatomic, assign) CGFloat lastLayoutWidth;
+
+@property (nonatomic, strong, nullable) id streamingWindowHeightDisplayLink;
+@property (nonatomic, strong, nullable) NSTimer *streamingWindowHeightTimer;
+@property (nonatomic, strong, nullable) EZDisplayLinkProxy *streamingWindowHeightProxy;
+@property (nonatomic, assign) CFTimeInterval streamingWindowHeightLastTimestamp;
+@property (nonatomic, assign) CGFloat streamingTargetWindowHeight;
+@property (nonatomic, assign) BOOL hasStreamingTargetWindowHeight;
 
 @property (nonatomic, assign) BOOL isInputFieldCellVisible;
 @property (nonatomic, assign) BOOL isSelectLanguageCellVisible;
@@ -138,6 +160,11 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     [EZAnalyticsService logWindowAppear:self.windowType];
 }
 
+- (void)viewWillDisappear {
+    [super viewWillDisappear];
+    [self stopStreamingWindowHeightSmoother];
+}
+
 
 - (void)setupData {
     self.queryModel = [[EZQueryModel alloc] init];
@@ -169,6 +196,38 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             return;
         }
         self.lastLayoutWidth = width;
+
+        if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+            NSMutableIndexSet *updatedRows = [NSMutableIndexSet indexSet];
+            BOOL requiresFullReload = NO;
+            CGFloat cellWidth = MAX(1, width - 2 * EZHorizontalCellSpacing_10);
+            for (EZQueryService *service in self.services) {
+                EZQueryResult *result = service.result;
+                if (!result.isShowing || !result.hasShowingResult) {
+                    continue;
+                }
+                EZResultView *resultView = [self resultCellOfResult:result];
+                if (resultView) {
+                    resultView.width = cellWidth;
+                    if ([resultView updateStreamingResultIfPossible:result]) {
+                        NSIndexSet *indexes = [self indexSetOfResult:result];
+                        if (indexes) {
+                            [updatedRows addIndexes:indexes];
+                        }
+                        continue;
+                    }
+                }
+                requiresFullReload = YES;
+                break;
+            }
+            if (!requiresFullReload) {
+                if (updatedRows.count) {
+                    [self updateRowHeightsWithoutAnimation:updatedRows];
+                }
+                [self updateStreamingWindowHeightSmoothly];
+                return;
+            }
+        }
 
         [self setNeedUpdateIframeHeightForAllResults];
 
@@ -294,6 +353,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 - (void)dealloc {
     MMLogInfo(@"dealloc: %@", self);
 
+    [self stopStreamingWindowHeightSmoother];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     if (_fontSizeObserver) {
         [NSNotificationCenter.defaultCenter removeObserver:_fontSizeObserver];
@@ -1175,6 +1235,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 
 /// Reset tableView, reloadData
 - (void)resetTableView:(nullable void (^)(void))completion {
+    [self stopStreamingWindowHeightSmoother];
     [self resetQueryAndResults];
     [self reloadTableViewDataWithoutWindowHeightUpdate:^{
         // Callers position the window by its height, so fit it now instead of coalescing the update.
@@ -1213,6 +1274,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 }
 
 - (void)closeAllResultView:(void (^)(void))completionHandler {
+    [self stopStreamingWindowHeightSmoother];
     [self.queryModel stopAllService];
 
     // !!!: Need to update all result cells, even it's not showing, it may show error image.
@@ -1298,16 +1360,12 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             [self.tableView reloadDataForRowIndexes:rowIndexes columnIndexes:[NSIndexSet indexSetWithIndex:0]];
         }
 
-        if ([self hasActiveStreamingLayout]) {
+        if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             BOOL rowHeightsChanged = [self updateRowHeightsWithoutAnimation:rowIndexes];
             if (reloadData || rowHeightsChanged || self.needsWindowHeightUpdate) {
-                if (!self.isUpdatingWindowFrameInternally) {
-                    [self applyWindowHeightAnimated:NO];
-                } else {
-                    self.needsWindowHeightUpdate = YES;
-                }
+                [self updateStreamingWindowHeightSmoothly];
             }
             [CATransaction commit];
         } else {
@@ -1814,6 +1872,33 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         service.enabledQuery = isShowing;
         [self handleArrowToggleForResult:newResult service:service isShowing:isShowing];
     }];
+
+    [resultView setStreamingHeightDidChangeBlock:^(EZQueryResult *streamingResult) {
+        mm_strongify(self);
+        [self handleStreamingHeightDidChangeForResult:streamingResult];
+    }];
+}
+
+- (void)handleStreamingHeightDidChangeForResult:(EZQueryResult *)result {
+    if (!result) {
+        return;
+    }
+    NSIndexSet *rowIndexes = [self indexSetOfResult:result];
+    if (!rowIndexes.count) {
+        return;
+    }
+    if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        BOOL rowHeightsChanged = [self updateRowHeightsWithoutAnimation:rowIndexes];
+        if (rowHeightsChanged || self.needsWindowHeightUpdate) {
+            [self updateStreamingWindowHeightSmoothly];
+        }
+        [CATransaction commit];
+    } else {
+        [self updateRowHeightsWithoutAnimation:rowIndexes];
+        [self updateWindowHeight];
+    }
 }
 
 #pragma mark - Result Arrow Toggle
@@ -1990,6 +2075,20 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     return NO;
 }
 
+- (BOOL)hasActiveStreamingPresentation {
+    for (EZQueryService *service in self.services) {
+        EZQueryResult *result = service.result;
+        if (!result.isShowing) {
+            continue;
+        }
+        EZResultView *resultView = [self resultCellOfResult:result];
+        if (resultView.isStreamingPresentationActive) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 - (void)updateWindowHeight {
     dispatch_block_on_main_safely(^{
         self.needsWindowHeightUpdate = YES;
@@ -2003,8 +2102,8 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             return;
         }
 
-        if ([self hasActiveStreamingLayout]) {
-            [self applyWindowHeightAnimated:NO];
+        if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+            [self updateStreamingWindowHeightSmoothly];
             return;
         }
 
@@ -2013,7 +2112,11 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(EZWindowHeightCoalescingInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             self.windowHeightUpdateScheduled = NO;
             if (!self.isUpdatingWindowFrameInternally && self.needsWindowHeightUpdate) {
-                [self applyWindowHeightAnimated:![self hasActiveStreamingLayout]];
+                if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+                    [self updateStreamingWindowHeightSmoothly];
+                } else {
+                    [self applyWindowHeightAnimated:YES];
+                }
             }
         });
     });
@@ -2023,30 +2126,25 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     [self applyWindowHeightAnimated:YES];
 }
 
-- (void)applyWindowHeightAnimated:(BOOL)allowsAnimation {
-    self.needsWindowHeightUpdate = NO;
-    NSWindow *window = self.baseQueryWindow ?: self.view.window;
-    if (!window) {
-        return;
+- (CGRect)targetSafeWindowFrameForWindow:(NSWindow *)window
+                           performLayout:(BOOL)performLayout
+                         tableViewHeight:(nullable CGFloat *)outTableViewHeight {
+    if (performLayout) {
+        [self.view layoutSubtreeIfNeeded];
     }
-
-    [self.view layoutSubtreeIfNeeded];
     [self updateTableViewHeight];
 
     CGFloat tableViewHeight = [self getScrollViewContentHeight];
+    if (outTableViewHeight) {
+        *outTableViewHeight = tableViewHeight;
+    }
     CGFloat height = [self getRestrainedScrollViewHeight:tableViewHeight];
-    //    MMLogInfo(@"getRestrainedScrollViewHeight: %@", @(height));
 
     CGSize maxWindowSize = [EZLayoutManager.shared maximumWindowSize:self.windowType];
-
     CGFloat titleBarHeight = EZTitlebarHeight_28; // system title bar height is 28
 
     CGFloat scrollViewHeight = height + self.scrollView.contentInsets.top + self.scrollView.contentInsets.bottom;
     scrollViewHeight = MIN(scrollViewHeight, maxWindowSize.height - titleBarHeight);
-    //    MMLogInfo(@"scrollViewHeight: %@", @(scrollViewHeight));
-
-    // The scroll view follows the window edges. Its document keeps its full height
-    // while NSClipView reveals more content during the window animation.
 
     CGFloat showingWindowHeight = scrollViewHeight + titleBarHeight;
     showingWindowHeight = MIN(showingWindowHeight, maxWindowSize.height);
@@ -2063,11 +2161,160 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     CGFloat windowTop = NSMaxY(window.frame);
     CGFloat heightToScreenBottom = windowTop - NSMinY(screenVisibleFrame);
     CGFloat minimumWindowHeight = [EZLayoutManager.shared minimumWindowSize:self.windowType].height;
-    // The scroll view below the title bar requires at least the minimum height.
     showingWindowHeight = MIN(showingWindowHeight, MAX(heightToScreenBottom, minimumWindowHeight + titleBarHeight));
 
     CGRect newFrame = CGRectMake(window.x, windowTop - showingWindowHeight, window.width, showingWindowHeight);
-    CGRect safeFrame = [EZCoordinateUtils getSafeAreaFrame:newFrame inScreenVisibleFrame:screenVisibleFrame];
+    return [EZCoordinateUtils getSafeAreaFrame:newFrame inScreenVisibleFrame:screenVisibleFrame];
+}
+
+- (void)updateStreamingWindowHeightSmoothly {
+    self.needsWindowHeightUpdate = NO;
+    if (self.isUpdatingWindowFrameInternally) {
+        self.needsWindowHeightUpdate = YES;
+        return;
+    }
+    NSWindow *window = self.baseQueryWindow ?: self.view.window;
+    if (!window) {
+        return;
+    }
+
+    if (!window.isVisible || window.inLiveResize ||
+        NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        [self applyWindowHeightAnimated:NO];
+        return;
+    }
+
+    CGRect safeFrame = [self targetSafeWindowFrameForWindow:window performLayout:YES tableViewHeight:NULL];
+    CGFloat targetHeight = CGRectGetHeight(safeFrame);
+    self.streamingTargetWindowHeight = targetHeight;
+    self.hasStreamingTargetWindowHeight = YES;
+
+    if (fabs(window.height - targetHeight) < EZLayoutGeometryTolerance_0_5) {
+        [self stopStreamingWindowHeightSmoother];
+        [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
+        return;
+    }
+
+    [self startStreamingWindowHeightSmootherOnWindow:window];
+}
+
+- (void)startStreamingWindowHeightSmootherOnWindow:(NSWindow *)window {
+    if (self.streamingWindowHeightDisplayLink || self.streamingWindowHeightTimer) {
+        return;
+    }
+    self.streamingWindowHeightLastTimestamp = CACurrentMediaTime();
+
+    EZDisplayLinkProxy *proxy = [[EZDisplayLinkProxy alloc] init];
+    mm_weakify(self);
+    proxy.stepHandler = ^{
+        mm_strongify(self);
+        [self stepStreamingWindowHeight];
+    };
+    self.streamingWindowHeightProxy = proxy;
+
+    if (@available(macOS 14.0, *)) {
+        CADisplayLink *displayLink = [window displayLinkWithTarget:proxy selector:@selector(step)];
+        [displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        self.streamingWindowHeightDisplayLink = displayLink;
+    } else {
+        NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / 60.0
+                                                 target:proxy
+                                               selector:@selector(step)
+                                               userInfo:nil
+                                                repeats:YES];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+        self.streamingWindowHeightTimer = timer;
+    }
+}
+
+- (void)stopStreamingWindowHeightSmoother {
+    if (@available(macOS 14.0, *)) {
+        CADisplayLink *displayLink = self.streamingWindowHeightDisplayLink;
+        [displayLink invalidate];
+    }
+    self.streamingWindowHeightDisplayLink = nil;
+    [self.streamingWindowHeightTimer invalidate];
+    self.streamingWindowHeightTimer = nil;
+    self.streamingWindowHeightProxy = nil;
+    self.streamingWindowHeightLastTimestamp = 0;
+    self.hasStreamingTargetWindowHeight = NO;
+}
+
+- (void)stepStreamingWindowHeight {
+    NSWindow *window = self.baseQueryWindow ?: self.view.window;
+    if (!window || !window.isVisible || window.inLiveResize || !self.hasStreamingTargetWindowHeight) {
+        [self stopStreamingWindowHeightSmoother];
+        return;
+    }
+
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval last = self.streamingWindowHeightLastTimestamp;
+    self.streamingWindowHeightLastTimestamp = now;
+    CFTimeInterval rawDelta = last > 0 ? (now - last) : (1.0 / 60.0);
+    CFTimeInterval dt = MIN(MAX(rawDelta, 1.0 / 240.0), 1.0 / 20.0);
+
+    CGRect safeTargetFrame = [self targetSafeWindowFrameForWindow:window performLayout:NO tableViewHeight:NULL];
+    CGFloat targetHeight = CGRectGetHeight(safeTargetFrame);
+    self.streamingTargetWindowHeight = targetHeight;
+
+    CGFloat currentHeight = window.height;
+    CGFloat delta = targetHeight - currentHeight;
+    if (fabs(delta) < EZLayoutGeometryTolerance_0_5) {
+        [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
+        self.lastLayoutWidth = self.scrollView.contentSize.width;
+        self.isUpdatingWindowFrameInternally = YES;
+        [window setFrame:safeTargetFrame display:NO];
+        self.isUpdatingWindowFrameInternally = NO;
+        [self updateTableViewHeight];
+        [self stopStreamingWindowHeightSmoother];
+        if (self.resizeWindowBlock) {
+            self.resizeWindowBlock();
+        }
+        return;
+    }
+
+    CGFloat factor = 1.0 - exp(-dt * EZStreamingWindowHeightSmoothingSpeed);
+    CGFloat nextHeight = currentHeight + delta * factor;
+    if (fabs(targetHeight - nextHeight) < EZLayoutGeometryTolerance_0_5) {
+        nextHeight = targetHeight;
+    }
+
+    CGFloat windowTop = NSMaxY(window.frame);
+    NSScreen *currentScreen = window.screen ?: [EZCoordinateUtils screenForRect:window.frame] ?: NSScreen.mainScreen;
+    CGRect nextFrame = CGRectMake(window.x, windowTop - nextHeight, window.width, nextHeight);
+    CGRect safeNextFrame = [EZCoordinateUtils getSafeAreaFrame:nextFrame inScreenVisibleFrame:currentScreen.visibleFrame];
+    CGFloat safeNextHeight = CGRectGetHeight(safeNextFrame);
+
+    [self limitHeightOfWindow:window
+                         from:MIN(currentHeight, MIN(safeNextHeight, targetHeight))
+                           to:MAX(currentHeight, MAX(safeNextHeight, targetHeight))];
+
+    self.lastLayoutWidth = self.scrollView.contentSize.width;
+    self.isUpdatingWindowFrameInternally = YES;
+    [window setFrame:safeNextFrame display:NO];
+    self.isUpdatingWindowFrameInternally = NO;
+    [self updateTableViewHeight];
+
+    if (fabs(targetHeight - safeNextHeight) < EZLayoutGeometryTolerance_0_5) {
+        [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
+        [self stopStreamingWindowHeightSmoother];
+    }
+
+    if (self.resizeWindowBlock) {
+        self.resizeWindowBlock();
+    }
+}
+
+- (void)applyWindowHeightAnimated:(BOOL)allowsAnimation {
+    [self stopStreamingWindowHeightSmoother];
+    self.needsWindowHeightUpdate = NO;
+    NSWindow *window = self.baseQueryWindow ?: self.view.window;
+    if (!window) {
+        return;
+    }
+
+    CGFloat tableViewHeight = 0;
+    CGRect safeFrame = [self targetSafeWindowFrameForWindow:window performLayout:YES tableViewHeight:&tableViewHeight];
     CGFloat targetHeight = CGRectGetHeight(safeFrame);
 
     if (ez_frame_equal_with_tolerance(window.frame,
@@ -2107,7 +2354,11 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         }
         if (self.needsWindowHeightUpdate || contentHeightChanged) {
             // Updates received during the animation have already been coalesced.
-            [self applyWindowHeightAnimated:![self hasActiveStreamingLayout]];
+            if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+                [self updateStreamingWindowHeightSmoothly];
+            } else {
+                [self applyWindowHeightAnimated:YES];
+            }
         }
     }];
 }

@@ -21,10 +21,17 @@ struct MarkdownRenderer {
     let paragraphSpacing: CGFloat
 
     func render(_ markdown: String) -> NSAttributedString {
+        render(markdown, stripTrailingNewline: true)
+    }
+
+    func render(_ markdown: String, stripTrailingNewline: Bool) -> NSAttributedString {
         let output = NSMutableAttributedString()
         append(MarkdownBlockParser().parse(markdown), indent: 0, quotes: [], to: output)
-        // Every block owns its final paragraph separator. Retain separators inside tables.
-        if output.string.hasSuffix("\n"), output.length > 0,
+        // Every block owns its final paragraph separator. Retain separators inside tables
+        // and when rendering a stable streaming prefix that joins with a trailing block.
+        if stripTrailingNewline,
+           output.string.hasSuffix("\n"),
+           output.length > 0,
            (output.attribute(.paragraphStyle, at: output.length - 1, effectiveRange: nil) as? NSParagraphStyle)?
                .textBlocks.isEmpty != false {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
@@ -218,4 +225,258 @@ extension NSAttributedString.Key {
     static let markdownCodeBlock = NSAttributedString.Key("EDMarkdownCodeBlock")
     static let markdownBlockquote = NSAttributedString.Key("EDMarkdownBlockquote")
     static let markdownRule = NSAttributedString.Key("EDMarkdownRule")
+}
+
+// MARK: - MarkdownStreamingCache
+
+/// Incrementally renders Markdown streams by freezing completed blocks and updating only the active tail.
+struct MarkdownStreamingCache {
+    // MARK: Internal
+
+    struct StyleSignature: Equatable {
+        // MARK: Lifecycle
+
+        init(renderer: MarkdownRenderer, appearance: NSAppearance) {
+            self.fontName = renderer.baseFont.fontName
+            self.fontSize = renderer.baseFont.pointSize
+            self.foregroundColorDescription = Self.colorDescription(renderer.foregroundColor)
+            self.lineSpacing = renderer.lineSpacing
+            self.paragraphSpacing = renderer.paragraphSpacing
+            self.appearanceName = appearance.name.rawValue
+        }
+
+        // MARK: Internal
+
+        let fontName: String
+        let fontSize: CGFloat
+        let foregroundColorDescription: String
+        let lineSpacing: CGFloat
+        let paragraphSpacing: CGFloat
+        let appearanceName: String
+
+        // MARK: Private
+
+        private static func colorDescription(_ color: NSColor) -> String {
+            if let rgb = color.usingColorSpace(.deviceRGB) {
+                return String(
+                    format: "%.4f,%.4f,%.4f,%.4f",
+                    rgb.redComponent,
+                    rgb.greenComponent,
+                    rgb.blueComponent,
+                    rgb.alphaComponent
+                )
+            }
+            return color.description
+        }
+    }
+
+    private(set) var stablePrefixSource = ""
+    private(set) var stablePrefixUTF16Length = 0
+
+    mutating func reset(styleSignature: StyleSignature? = nil) {
+        stablePrefixSource = ""
+        stablePrefixUTF16Length = 0
+        lastStyleSignature = styleSignature
+    }
+
+    mutating func update(
+        source: String,
+        renderer: MarkdownRenderer,
+        styleSignature: StyleSignature,
+        in textStorage: NSTextStorage
+    )
+        -> NSRange? {
+        let tailStartIndex: String.Index? = if stablePrefixSource.isEmpty {
+            source.startIndex
+        } else {
+            source.range(of: stablePrefixSource, options: [.anchored])?.upperBound
+        }
+
+        guard lastStyleSignature == styleSignature,
+              let tailStartIndex,
+              textStorage.length >= stablePrefixUTF16Length
+        else {
+            reset(styleSignature: styleSignature)
+            let rendered = renderer.render(source, stripTrailingNewline: true)
+            textStorage.setAttributedString(rendered)
+            return NSRange(location: 0, length: textStorage.length)
+        }
+
+        lastStyleSignature = styleSignature
+        let tailOffset = stablePrefixUTF16Length
+        let currentTail = String(source[tailStartIndex...])
+        let expectedReplacement = NSMutableAttributedString()
+
+        if let split = MarkdownBlockParser().splitStablePrefix(in: currentTail) {
+            let newStableAttr = renderer.render(split.prefix, stripTrailingNewline: false)
+            let remainingTailAttr = renderer.render(split.tail, stripTrailingNewline: true)
+            expectedReplacement.append(newStableAttr)
+            expectedReplacement.append(remainingTailAttr)
+            stablePrefixSource += split.prefix
+            stablePrefixUTF16Length += newStableAttr.length
+        } else {
+            expectedReplacement.append(renderer.render(currentTail, stripTrailingNewline: true))
+        }
+
+        return applyTailDiff(
+            expectedTail: expectedReplacement,
+            atUTF16Offset: tailOffset,
+            in: textStorage
+        )
+    }
+
+    // MARK: Private
+
+    private var lastStyleSignature: StyleSignature?
+
+    private func applyTailDiff(
+        expectedTail: NSAttributedString,
+        atUTF16Offset tailOffset: Int,
+        in textStorage: NSTextStorage
+    )
+        -> NSRange? {
+        let existingTailLength = max(0, textStorage.length - tailOffset)
+        let commonPrefixLength = matchingPrefixUTF16Length(
+            in: textStorage,
+            tailOffset: tailOffset,
+            existingTailLength: existingTailLength,
+            expectedTail: expectedTail
+        )
+
+        if commonPrefixLength == existingTailLength, commonPrefixLength == expectedTail.length {
+            return nil
+        }
+
+        let replaceStart = tailOffset + commonPrefixLength
+        let replaceRange = NSRange(location: replaceStart, length: max(0, textStorage.length - replaceStart))
+        let replacement = expectedTail.attributedSubstring(
+            from: NSRange(location: commonPrefixLength, length: expectedTail.length - commonPrefixLength)
+        )
+        textStorage.replaceCharacters(in: replaceRange, with: replacement)
+        return NSRange(location: replaceStart, length: replacement.length)
+    }
+
+    private func matchingPrefixUTF16Length(
+        in storage: NSTextStorage,
+        tailOffset: Int,
+        existingTailLength: Int,
+        expectedTail: NSAttributedString
+    )
+        -> Int {
+        let existingString = storage.string as NSString
+        let expectedString = expectedTail.string as NSString
+        let limit = min(existingTailLength, expectedString.length)
+        var textMatchLength = 0
+        while textMatchLength < limit {
+            if existingString.character(at: tailOffset + textMatchLength)
+                != expectedString.character(at: textMatchLength) {
+                break
+            }
+            textMatchLength += 1
+        }
+        // Keep UTF-16 surrogate pairs together when backing off a mismatch.
+        if textMatchLength > 0, textMatchLength < limit,
+           CFStringIsSurrogateLowCharacter(expectedString.character(at: textMatchLength)) {
+            textMatchLength -= 1
+        }
+
+        guard textMatchLength > 0 else { return 0 }
+
+        var offset = 0
+        while offset < textMatchLength {
+            var existingEffective = NSRange(location: 0, length: 0)
+            var expectedEffective = NSRange(location: 0, length: 0)
+            let existingAttrs = storage.attributes(
+                at: tailOffset + offset,
+                longestEffectiveRange: &existingEffective,
+                in: NSRange(location: tailOffset + offset, length: textMatchLength - offset)
+            )
+            let expectedAttrs = expectedTail.attributes(
+                at: offset,
+                longestEffectiveRange: &expectedEffective,
+                in: NSRange(location: offset, length: textMatchLength - offset)
+            )
+            guard attributesMatch(existingAttrs, expectedAttrs) else {
+                return offset
+            }
+            let step = min(existingEffective.length, expectedEffective.length)
+            guard step > 0 else { return offset }
+            offset += step
+        }
+        return textMatchLength
+    }
+
+    private func attributesMatch(
+        _ lhs: [NSAttributedString.Key: Any],
+        _ rhs: [NSAttributedString.Key: Any]
+    )
+        -> Bool {
+        guard equalAttribute(lhs[.font], rhs[.font]),
+              equalAttribute(lhs[.foregroundColor], rhs[.foregroundColor]),
+              equalAttribute(lhs[.backgroundColor], rhs[.backgroundColor]),
+              equalAttribute(lhs[.link], rhs[.link]),
+              equalAttribute(lhs[.strikethroughStyle], rhs[.strikethroughStyle]),
+              equalAttribute(lhs[.underlineStyle], rhs[.underlineStyle]),
+              equalAttribute(lhs[.markdownCodeBlock], rhs[.markdownCodeBlock]),
+              equalAttribute(lhs[.markdownBlockquote], rhs[.markdownBlockquote]),
+              equalAttribute(lhs[.markdownRule], rhs[.markdownRule]),
+              equalAttribute(lhs[.markdownMathSource], rhs[.markdownMathSource]),
+              paragraphStylesMatch(lhs[.paragraphStyle], rhs[.paragraphStyle]),
+              attachmentsMatch(lhs, rhs)
+        else {
+            return false
+        }
+        return true
+    }
+
+    private func equalAttribute(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            true
+        case let (left as NSObject, right as NSObject):
+            left.isEqual(right)
+        default:
+            false
+        }
+    }
+
+    private func paragraphStylesMatch(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        switch (lhs as? NSParagraphStyle, rhs as? NSParagraphStyle) {
+        case (nil, nil):
+            return true
+        case let (left?, right?):
+            // TextKit alignment / writing direction on storage may have been resolved by TranslationResultLabel
+            // from `.natural`, while freshly rendered Markdown always starts `.natural`.
+            let alignmentMatches = left.alignment == right.alignment || right.alignment == .natural
+            return left.lineSpacing == right.lineSpacing
+                && left.paragraphSpacing == right.paragraphSpacing
+                && left.paragraphSpacingBefore == right.paragraphSpacingBefore
+                && left.firstLineHeadIndent == right.firstLineHeadIndent
+                && left.headIndent == right.headIndent
+                && left.textBlocks == right.textBlocks
+                && left.tabStops == right.tabStops
+                && alignmentMatches
+        default:
+            return false
+        }
+    }
+
+    private func attachmentsMatch(
+        _ lhs: [NSAttributedString.Key: Any],
+        _ rhs: [NSAttributedString.Key: Any]
+    )
+        -> Bool {
+        switch (lhs[.attachment] as? NSTextAttachment, rhs[.attachment] as? NSTextAttachment) {
+        case (nil, nil):
+            return true
+        case let (left?, right?):
+            if let leftSource = lhs[.markdownMathSource] as? String,
+               let rightSource = rhs[.markdownMathSource] as? String {
+                return leftSource == rightSource && left.bounds == right.bounds
+            }
+            return left.isEqual(right)
+        default:
+            return false
+        }
+    }
 }

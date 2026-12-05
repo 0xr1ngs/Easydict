@@ -23,12 +23,14 @@ static const CGFloat EZResultViewMiniHeight = 30;
 @property (nonatomic, strong) EZQueryService *service;
 
 @property (nonatomic, strong) EZWordResultView *wordResultView;
+@property (nonatomic, assign, readonly) BOOL isStreamingPresentationActive;
 
 
 @property (nonatomic, copy) void (^clickArrowBlock)(EZQueryResult *result);
 @property (nonatomic, copy) void (^retryBlock)(EZQueryResult *result);
 
 @property (nonatomic, copy) void (^queryTextBlock)(NSString *word);
+@property (nonatomic, copy, nullable) void (^streamingHeightDidChangeBlock)(EZQueryResult *result);
 
 - (void)updateLoadingAnimation;
 - (void)updateExpandedState;

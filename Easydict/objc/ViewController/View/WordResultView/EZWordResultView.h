@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface EZWordResultView : NSView <WKNavigationDelegate>
 
 @property (nonatomic, assign, readonly) CGFloat viewHeight;
+@property (nonatomic, assign, readonly) BOOL isStreamingPresentationActive;
 @property (nonatomic, strong, readonly) EZQueryResult *result;
 @property (nonatomic, strong) EZQueryService *service;
 @property (nonatomic, strong, nullable) WKWebView *webView;
@@ -27,12 +28,17 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy) void (^updateViewHeightBlock)(CGFloat viewHeight);
 
+@property (nonatomic, copy, nullable) void (^streamingContentHeightDidChangeBlock)(CGFloat viewHeight);
+
 @property (nonatomic, copy) void (^didFinishLoadingHTMLBlock)(void);
 
 - (void)refreshWithResult:(EZQueryResult *)result;
 
 /// Updates plain or Markdown streaming text in place when the existing subview structure matches `result`.
 - (BOOL)updateStreamingResultInPlace:(EZQueryResult *)result;
+
+/// Flushes buffered streaming text and stops any active presentation animation immediately.
+- (void)finishStreamingPresentation;
 
 @end
 

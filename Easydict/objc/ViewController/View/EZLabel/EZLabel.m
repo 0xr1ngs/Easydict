@@ -42,9 +42,15 @@
 
 - (void)setText:(NSString *)text {
     NSString *displayText = text ?: @"";
+    if (_text != nil && [_text isEqualToString:displayText]) {
+        return;
+    }
     _text = [displayText copy];
-    self.string = displayText;
     [self updateDisplayedText];
+}
+
+- (void)updateStoredTextWithoutRendering:(nullable NSString *)text {
+    _text = [(text ?: @"") copy];
 }
 
 - (void)setTextForegroundColor:(NSColor *)textForegroundColor {

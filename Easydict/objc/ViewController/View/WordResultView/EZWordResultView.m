@@ -170,6 +170,19 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     return self;
 }
 
+- (void)dealloc {
+    [self.streamingResultLabel stopStreamingPresentationWithFlush:NO];
+}
+
+- (BOOL)isStreamingPresentationActive {
+    return self.streamingResultLabel.isStreamingPresentationActive;
+}
+
+- (void)finishStreamingPresentation {
+    [self.streamingResultLabel stopStreamingPresentationWithFlush:YES];
+    [self handleStreamingDisplayedTextDidChange];
+}
+
 /// Only result text opts into paragraph-direction handling; window chrome is unchanged.
 - (EZTranslationResultLabel *)makeResultTextLabel {
     EZTranslationResultLabel *label = [[EZTranslationResultLabel alloc] init];
@@ -187,6 +200,9 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
             previousWebView.navigationDelegate = nil;
         }
     }
+
+    self.streamingResultLabel.onStreamingDisplayDidChange = nil;
+    [self.streamingResultLabel stopStreamingPresentationWithFlush:NO];
 
     self.result = result;
     self.fontSizeRatio = MyConfiguration.shared.fontSizeRatio;
@@ -938,6 +954,50 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         self.renderedResultLabelSize = initialResultLabelSize;
         self.renderedViewWidth = self.width;
         self.canUpdateStreamingTextInPlace = YES;
+
+        BOOL isStreaming = [self.service isStream] && !result.isStreamFinished;
+        [createdStreamingLabel seedStreamingText:createdStreamingLabel.text ?: @""
+                                 markdownEnabled:createdStreamingLabel.markdownEnabled
+                                     isStreaming:isStreaming];
+        mm_weakify(self);
+        __weak EZTranslationResultLabel *weakLabel = createdStreamingLabel;
+        createdStreamingLabel.onStreamingDisplayDidChange = ^{
+            mm_strongify(self);
+            if (!self || self.streamingResultLabel != weakLabel) {
+                return;
+            }
+            [self handleStreamingDisplayedTextDidChange];
+        };
+    }
+}
+
+- (void)handleStreamingDisplayedTextDidChange {
+    EZTranslationResultLabel *resultLabel = self.streamingResultLabel;
+    if (!self.canUpdateStreamingTextInPlace ||
+        !resultLabel ||
+        resultLabel.superview != self ||
+        self.width <= self.renderedResultLabelExceptedWidth) {
+        return;
+    }
+
+    CGSize labelSize = [self labelSize:resultLabel exceptedWidth:self.renderedResultLabelExceptedWidth];
+    BOOL sizeChanged = fabs(labelSize.width - self.renderedResultLabelSize.width) >= EZLayoutGeometryTolerance_0_5 ||
+        fabs(labelSize.height - self.renderedResultLabelSize.height) >= EZLayoutGeometryTolerance_0_5;
+    if (!sizeChanged) {
+        return;
+    }
+
+    self.renderedViewWidth = self.width;
+    self.renderedResultLabelSize = labelSize;
+    [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
+        make.size.mas_equalTo(labelSize).priorityHigh();
+    }];
+
+    _viewHeight = self.renderedFixedHeightAboveResultLabel + labelSize.height + self.bottomViewHeight;
+    if (self.streamingContentHeightDidChangeBlock) {
+        self.streamingContentHeightDidChangeBlock(_viewHeight);
+    } else if (self.updateViewHeightBlock) {
+        self.updateViewHeightBlock(_viewHeight);
     }
 }
 
@@ -990,15 +1050,11 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
     EZTranslationResultLabel *resultLabel = self.streamingResultLabel;
     BOOL widthChanged = fabs(self.width - self.renderedViewWidth) >= EZLayoutGeometryTolerance_0_5;
-    BOOL contentChanged = ![resultLabel.text isEqualToString:text] || resultLabel.markdownEnabled != markdownEnabled;
+    BOOL didUpdateSynchronously = [resultLabel setStreamingTargetText:text
+                                                     markdownEnabled:markdownEnabled
+                                                    isStreamFinished:result.isStreamFinished];
     CGSize labelSize = self.renderedResultLabelSize;
-    if (contentChanged) {
-        NSArray<NSValue *> *selectedRanges = resultLabel.selectedRanges;
-        resultLabel.markdownEnabled = markdownEnabled;
-        resultLabel.text = text;
-        [self restoreSelectedRanges:selectedRanges inLabel:resultLabel];
-    }
-    if (contentChanged || widthChanged) {
+    if (didUpdateSynchronously || widthChanged) {
         self.renderedViewWidth = self.width;
         labelSize = [self labelSize:resultLabel exceptedWidth:self.renderedResultLabelExceptedWidth];
         if (fabs(labelSize.width - self.renderedResultLabelSize.width) >= EZLayoutGeometryTolerance_0_5 ||

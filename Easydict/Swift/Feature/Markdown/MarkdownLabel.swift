@@ -13,6 +13,10 @@ import AppKit
 class MarkdownLabel: EZLabel {
     // MARK: Internal
 
+    var resolvedTextForegroundColor: NSColor {
+        resolvedForegroundColor
+    }
+
     /// Re-renders the current text when Markdown is enabled or disabled.
     @objc var markdownEnabled: Bool = true {
         didSet {

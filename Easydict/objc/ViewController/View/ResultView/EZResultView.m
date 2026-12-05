@@ -163,6 +163,7 @@
         mm_strongify(self);
         [self.result.queryModel stopServiceRequest:self.result.serviceTypeWithUniqueIdentifier];
         self.result.isStreamFinished = YES;
+        [self.wordResultView finishStreamingPresentation];
         [self updateLoadingAnimation];
         button.hidden = YES;
     }];
@@ -310,6 +311,17 @@
         mm_strongify(self);
         [self updateWordResultViewHeight:wordResultViewHeight];
     }];
+
+    [self.wordResultView setStreamingContentHeightDidChangeBlock:^(CGFloat wordResultViewHeight) {
+        mm_strongify(self);
+        if (!self.result) {
+            return;
+        }
+        [self updateWordResultViewHeight:wordResultViewHeight];
+        if (self.streamingHeightDidChangeBlock) {
+            self.streamingHeightDidChangeBlock(self.result);
+        }
+    }];
     
     [self updateExpandedState];
     
@@ -356,6 +368,10 @@
 }
 
 #pragma mark - Public Methods
+
+- (BOOL)isStreamingPresentationActive {
+    return self.wordResultView.isStreamingPresentationActive;
+}
 
 - (void)updateLoadingAnimation {
     [self startOrStopLoadingAnimation:self.result.isLoading];

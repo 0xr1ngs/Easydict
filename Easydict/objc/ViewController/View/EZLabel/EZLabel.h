@@ -30,6 +30,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// attribute pipeline while reusing the rest of EZLabel's setup.
 - (void)updateDisplayedText;
 
+/// Updates the stored `text` property without triggering a full `updateDisplayedText` pass.
+/// Used during incremental streaming presentation where `textStorage` is patched directly.
+- (void)updateStoredTextWithoutRendering:(nullable NSString *)text;
+
 @end
 
 NS_ASSUME_NONNULL_END

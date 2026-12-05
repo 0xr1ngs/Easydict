@@ -342,6 +342,178 @@ struct MarkdownRendererTests {
         #expect(layout.usedRect(for: container).width <= 100)
     }
 
+    @Test("Block parser splits stable prefixes only at safe block boundaries")
+    func stablePrefixSplitting() throws {
+        let parser = MarkdownBlockParser()
+
+        #expect(parser.splitStablePrefix(in: "Single paragraph\n\n") == nil)
+        #expect(parser.splitStablePrefix(in: "```\nline 1\n\nline 2\n```") == nil)
+        #expect(parser.splitStablePrefix(in: "$$\nx = 1\n\ny = 2\n$$") == nil)
+        #expect(parser.splitStablePrefix(in: "1. first\n\n2. second") == nil)
+        #expect(parser.splitStablePrefix(in: "1. Item\n   ```\n   let a = 1\n\n   let b = 2\n   ```\n\n10. Tenth") == nil)
+
+        let crlfSplit = try #require(parser.splitStablePrefix(in: "First line\r\n\r\nSecond line"))
+        #expect(crlfSplit.prefix == "First line\r\n\r\n")
+        #expect(crlfSplit.tail == "Second line")
+
+        let postList = try #require(parser.splitStablePrefix(in: "1. first\n\n2. second\n\nAfter"))
+        #expect(postList.prefix == "1. first\n\n2. second\n\n")
+        #expect(postList.tail == "After")
+
+        let codeThenText = try #require(parser.splitStablePrefix(in: "```\na\n\nb\n```\n\nSummary"))
+        #expect(codeThenText.prefix == "```\na\n\nb\n```\n\n")
+        #expect(codeThenText.tail == "Summary")
+    }
+
+    @Test("Incremental streaming Markdown cache matches full one-shot rendering")
+    func incrementalStreamingCacheEquivalence() {
+        let document = """
+        ## Translation
+
+        First **bold** and *italic* paragraph with `code`.
+
+        ```swift
+        let a = 1
+
+        let b = 2
+        ```
+
+        - Item one
+
+        - Item two
+
+        > Quoted note
+
+        | Key | Value |
+        | :--- | ---: |
+        | **alpha** | 42 |
+
+        Closing line with [link](https://example.com).
+        """
+
+        let storage = NSTextStorage()
+        var cache = MarkdownStreamingCache()
+        let signature = MarkdownStreamingCache.StyleSignature(
+            renderer: renderer,
+            appearance: NSAppearance(named: .aqua) ?? NSAppearance.currentDrawing()
+        )
+
+        var cursor = document.startIndex
+        while cursor < document.endIndex {
+            let next = document.index(cursor, offsetBy: 7, limitedBy: document.endIndex) ?? document.endIndex
+            let prefix = String(document[..<next])
+            storage.beginEditing()
+            _ = cache.update(source: prefix, renderer: renderer, styleSignature: signature, in: storage)
+            storage.endEditing()
+            cursor = next
+        }
+
+        let expected = renderer.render(document)
+        #expect(storage.string == expected.string)
+        #expect(!cache.stablePrefixSource.isEmpty)
+
+        var offset = 0
+        while offset < expected.length {
+            var expectedRange = NSRange()
+            var cachedRange = NSRange()
+            let expectedAttrs = expected.attributes(at: offset, effectiveRange: &expectedRange)
+            let cachedAttrs = storage.attributes(at: offset, effectiveRange: &cachedRange)
+            #expect(expectedAttrs[.font] as? NSFont == cachedAttrs[.font] as? NSFont)
+            #expect(expectedAttrs[.markdownCodeBlock] as? Bool == cachedAttrs[.markdownCodeBlock] as? Bool)
+            #expect(expectedAttrs[.link] as? URL == cachedAttrs[.link] as? URL)
+            offset += max(1, min(expectedRange.length, cachedRange.length))
+        }
+    }
+
+    @Test("Streaming pacer accumulates 120Hz sub-character carries and honors Markdown boundaries")
+    func streamingTextPacerProgression() {
+        var pacer = StreamingTextPacer()
+        _ = pacer.updateTarget("**Hello**, world!", isStreamFinished: false)
+        #expect(!pacer.isCaughtUp)
+
+        var stepCount = 0
+        while !pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true), stepCount < 20 {
+            stepCount += 1
+        }
+        #expect(stepCount > 0)
+        #expect(pacer.displayedText.hasPrefix("**"))
+
+        for _ in 0 ..< 120 {
+            _ = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        }
+        #expect(pacer.displayedText == "**Hello**, world!")
+        #expect(pacer.isCaughtUp)
+
+        // Post-stream cleanup that alters leading text snaps cleanly instead of re-typing.
+        let didSnap = pacer.updateTarget("Hello, world", isStreamFinished: true)
+        #expect(didSnap)
+        #expect(pacer.displayedText == "Hello, world")
+        #expect(pacer.isCaughtUp)
+    }
+
+    @Test("Streaming fade tracker eases alpha out and expires completed ranges")
+    func streamingFadeTrackerLifecycle() {
+        var tracker = StreamingFadeTracker()
+        tracker.recordReveal(range: NSRange(location: 0, length: 5), at: 10.0)
+
+        let early = tracker.evaluate(at: 10.0, maxLength: 5)
+        #expect(early.active.count == 1)
+        #expect(early.completed.isEmpty)
+        #expect(early.active[0].alpha < 0.1)
+
+        let mid = tracker.evaluate(at: 10.11, maxLength: 5)
+        #expect(mid.active.count == 1)
+        #expect(mid.active[0].alpha > early.active[0].alpha)
+        #expect(mid.active[0].alpha < 1.0)
+
+        let done = tracker.evaluate(at: 10.25, maxLength: 5)
+        #expect(done.active.isEmpty)
+        #expect(done.completed == [NSRange(location: 0, length: 5)])
+        #expect(!tracker.hasActiveSegments)
+    }
+
+    @MainActor
+    @Test("Headless translation label applies streaming updates synchronously")
+    func headlessTranslationLabelUpdatesSynchronously() {
+        let label = TranslationResultLabel(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        label.seedStreamingText("Hello", markdownEnabled: true, isStreaming: true)
+        let changed = label.setStreamingTargetText("Hello **world**", markdownEnabled: true, isStreamFinished: false)
+        #expect(changed)
+        #expect(label.string == "Hello world")
+
+        label.stopStreamingPresentation(flush: true)
+        #expect(!label.isStreamingPresentationActive)
+    }
+
+    @MainActor
+    @Test("Streaming RTL paragraph starting with neutral punctuation resolves right alignment")
+    func streamingRTLParagraphResolvesRightAlignment() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let label = TranslationResultLabel(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        window.contentView?.addSubview(label)
+        label.markdownEnabled = false
+        label.text = "..."
+        label.seedStreamingText("...", markdownEnabled: false, isStreaming: true)
+
+        _ = label.setStreamingTargetText("... مرحبا بكم", markdownEnabled: false, isStreamFinished: true)
+        for index in 0 ..< 40 {
+            _ = label.stepStreamingPresentation(
+                now: 10.0 + Double(index) * (1.0 / 60.0),
+                deltaTime: 1.0 / 60.0
+            )
+        }
+        #expect(label.string == "... مرحبا بكم")
+        let style = label.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.baseWritingDirection == .rightToLeft)
+        #expect(style?.alignment == .right)
+        label.stopStreamingPresentation(flush: true)
+    }
+
     // MARK: Private
 
     private let baseSize: CGFloat = 14
