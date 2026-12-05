@@ -425,56 +425,97 @@ struct MarkdownRendererTests {
         }
     }
 
-    @Test("Streaming pacer uses calm commit cadence and honors Markdown boundaries")
+    @Test("Streaming pacer advances smoothly on 120Hz frames and honors Markdown boundaries")
     func streamingTextPacerProgression() {
         var pacer = StreamingTextPacer()
         _ = pacer.updateTarget("**Hello**, world! Streaming softly.", isStreamFinished: false)
         #expect(!pacer.isCaughtUp)
 
-        // First commit from empty is immediate and extends across the `**` delimiter.
         let firstCommit = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
         #expect(firstCommit)
         #expect(pacer.displayedText.hasPrefix("**"))
 
-        // Sub-commit 120Hz frame waits for the calm ~28ms text commit interval.
-        let throttledFrame = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
-        #expect(!throttledFrame)
-
+        // Small trickle after catch-up accumulates sub-character carry smoothly at 120Hz.
         for _ in 0 ..< 120 {
             _ = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
         }
         #expect(pacer.displayedText == "**Hello**, world! Streaming softly.")
         #expect(pacer.isCaughtUp)
 
+        _ = pacer.updateTarget("**Hello**, world! Streaming softly.!", isStreamFinished: false)
+        let earlyTick = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        #expect(!earlyTick)
+        var revealedAfterCarry = false
+        for _ in 0 ..< 8 where !revealedAfterCarry {
+            revealedAfterCarry = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        }
+        #expect(revealedAfterCarry)
+        #expect(pacer.isCaughtUp)
+
         // Post-stream cleanup that alters leading text snaps cleanly instead of re-typing.
-        let didSnap = pacer.updateTarget("Hello, world! Streaming softly", isStreamFinished: true)
+        let didSnap = pacer.updateTarget("Hello, world! Streaming softly!", isStreamFinished: true)
         #expect(didSnap)
-        #expect(pacer.displayedText == "Hello, world! Streaming softly")
+        #expect(pacer.displayedText == "Hello, world! Streaming softly!")
         #expect(pacer.isCaughtUp)
     }
 
-    @Test("Streaming fade tracker caps trailing fade window and promotes earlier characters")
+    @Test("Streaming fade tracker forms a monotonic horizontal gradient wave without mid-fade jumps")
     func streamingFadeTrackerLifecycle() {
         var tracker = StreamingFadeTracker()
-        tracker.recordReveal(range: NSRange(location: 0, length: 10), at: 10.0)
+        tracker.recordReveal(range: NSRange(location: 0, length: 6), at: 10.0)
+        tracker.recordReveal(range: NSRange(location: 6, length: 4), at: 10.016, frameDuration: 1.0 / 60.0)
 
-        let early = tracker.evaluate(at: 10.0, maxLength: 10)
-        #expect(early.completed == [NSRange(location: 0, length: 6)])
-        #expect(early.active.count == 1)
-        #expect(early.active[0].range == NSRange(location: 6, length: 4))
-        #expect(early.active[0].alpha >= 0.17)
-        #expect(early.active[0].alpha <= 0.25)
+        let early = tracker.evaluate(at: 10.016, maxLength: 10)
+        #expect(early.completed.map(\.location) == [0, 1, 2, 3])
+        #expect(early.active.count == 6)
+        #expect(early.active.first?.range == NSRange(location: 4, length: 1))
+        #expect(early.active.last?.range == NSRange(location: 9, length: 1))
+        #expect((early.active.first?.alpha ?? 0) > 0.85)
+        #expect((early.active.last?.alpha ?? 1) < 0.15)
+        for index in 1 ..< early.active.count {
+            #expect(early.active[index - 1].alpha >= early.active[index].alpha)
+        }
 
-        let mid = tracker.evaluate(at: 10.08, maxLength: 10)
+        let mid = tracker.evaluate(at: 10.09, maxLength: 10)
         #expect(mid.completed.isEmpty)
-        #expect(mid.active.count == 1)
-        #expect(mid.active[0].alpha > early.active[0].alpha)
-        #expect(mid.active[0].alpha < 1.0)
+        #expect((mid.active.last?.alpha ?? 0) > (early.active.last?.alpha ?? 1))
+        #expect((mid.active.last?.alpha ?? 1) < 1.0)
 
-        let done = tracker.evaluate(at: 10.20, maxLength: 10)
+        let done = tracker.evaluate(at: 10.22, maxLength: 10)
         #expect(done.active.isEmpty)
-        #expect(done.completed == [NSRange(location: 6, length: 4)])
+        #expect(done.completed.count == 6)
         #expect(!tracker.hasActiveSegments)
+
+        // Non-BMP emoji / surrogate pairs must stay intact across fades and window splits.
+        let emojiExactBoundary = "a😀bcde" as NSString
+        var exactTracker = StreamingFadeTracker()
+        exactTracker.recordReveal(
+            range: NSRange(location: 0, length: emojiExactBoundary.length),
+            in: emojiExactBoundary,
+            at: 20.0
+        )
+        let exactEval = exactTracker.evaluate(at: 20.0, maxLength: emojiExactBoundary.length, in: emojiExactBoundary)
+        #expect(exactEval.completed.isEmpty)
+        #expect(exactEval.active.first?.range == NSRange(location: 1, length: 2))
+
+        // When a raw `maxLength - 6` boundary would bisect `😀` at UTF-16 offset 2, stay whole.
+        let emojiMidBoundary = "a😀bcdef" as NSString
+        var midTracker = StreamingFadeTracker()
+        midTracker.recordReveal(
+            range: NSRange(location: 0, length: emojiMidBoundary.length),
+            in: emojiMidBoundary,
+            at: 25.0
+        )
+        let midEval = midTracker.evaluate(at: 25.0, maxLength: emojiMidBoundary.length, in: emojiMidBoundary)
+        #expect(midEval.completed.isEmpty)
+        #expect(midEval.active.first?.range == NSRange(location: 3, length: 1))
+
+        let singleEmoji = "😀" as NSString
+        var singleTracker = StreamingFadeTracker()
+        singleTracker.recordReveal(range: NSRange(location: 0, length: singleEmoji.length), in: singleEmoji, at: 30.0)
+        let singleEval = singleTracker.evaluate(at: 30.0, maxLength: singleEmoji.length, in: singleEmoji)
+        #expect(singleEval.active.count == 1)
+        #expect(singleEval.active[0].range == NSRange(location: 0, length: 2))
     }
 
     @MainActor

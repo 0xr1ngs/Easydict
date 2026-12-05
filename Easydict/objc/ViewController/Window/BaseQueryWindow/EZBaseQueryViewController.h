@@ -91,6 +91,14 @@ NS_ASSUME_NONNULL_BEGIN
                                  maxWindowHeight:(CGFloat)maxWindowHeight
                               screenVisibleFrame:(CGRect)screenVisibleFrame;
 
+/// Advances a velocity-capped critically-damped spring toward `targetHeight` without overshoot.
++ (CGFloat)smoothDampHeightFrom:(CGFloat)currentHeight
+                             to:(CGFloat)targetHeight
+                       velocity:(nullable CGFloat *)velocity
+                     smoothTime:(CGFloat)smoothTime
+                       maxSpeed:(CGFloat)maxSpeed
+                      deltaTime:(CFTimeInterval)deltaTime;
+
 @end
 
 NS_ASSUME_NONNULL_END

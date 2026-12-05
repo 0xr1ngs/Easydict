@@ -191,7 +191,8 @@ final class TranslationResultLabel: MarkdownLabel {
                 pacer.displayedText,
                 markdownEnabled: markdownEnabled,
                 fadeNewRange: true,
-                now: now
+                now: now,
+                frameDuration: deltaTime
             )
         } else if fadeTracker.hasActiveSegments {
             applyFadeAttributes(at: now)
@@ -235,7 +236,11 @@ final class TranslationResultLabel: MarkdownLabel {
         guard let textStorage, textStorage.length > 0 else { return }
         let now = CACurrentMediaTime()
         fadeTracker.clear()
-        fadeTracker.recordReveal(range: NSRange(location: 0, length: textStorage.length), at: now)
+        fadeTracker.recordReveal(
+            range: NSRange(location: 0, length: textStorage.length),
+            in: textStorage.string as NSString,
+            at: now
+        )
         applyFadeAttributes(at: now)
         ensureFrameDriverRunning()
     }
@@ -258,7 +263,8 @@ final class TranslationResultLabel: MarkdownLabel {
         _ newText: String,
         markdownEnabled newMarkdownEnabled: Bool,
         fadeNewRange: Bool,
-        now: CFTimeInterval
+        now: CFTimeInterval,
+        frameDuration: TimeInterval = 1.0 / 60.0
     ) {
         let selectedRanges = self.selectedRanges
         let previousUTF16Length = textStorage?.length ?? 0
@@ -292,7 +298,12 @@ final class TranslationResultLabel: MarkdownLabel {
                     location: previousUTF16Length,
                     length: newUTF16Length - previousUTF16Length
                 )
-                fadeTracker.recordReveal(range: grownRange, at: now)
+                fadeTracker.recordReveal(
+                    range: grownRange,
+                    in: textStorage.string as NSString,
+                    at: now,
+                    frameDuration: frameDuration
+                )
             } else if newUTF16Length < previousUTF16Length {
                 fadeTracker.clamp(toLength: newUTF16Length)
             }
@@ -460,7 +471,7 @@ final class TranslationResultLabel: MarkdownLabel {
     private func applyFadeAttributes(at now: CFTimeInterval) {
         guard let layoutManager, let textStorage else { return }
         let totalLength = textStorage.length
-        let evaluated = fadeTracker.evaluate(at: now, maxLength: totalLength)
+        let evaluated = fadeTracker.evaluate(at: now, maxLength: totalLength, in: textStorage.string as NSString)
         guard !evaluated.completed.isEmpty || !evaluated.active.isEmpty else { return }
 
         var dirtyRect = NSRect.null
@@ -563,7 +574,6 @@ struct StreamingTextPacer {
         pendingReadIndex = 0
         carry = 0
         smoothedVelocity = 0
-        pendingCommitElapsed = 0
     }
 
     /// Updates the desired target string.
@@ -608,41 +618,30 @@ struct StreamingTextPacer {
         pendingCharacters.removeAll(keepingCapacity: true)
         pendingReadIndex = 0
         carry = 0
-        pendingCommitElapsed = 0
         return true
     }
 
-    /// Advances revealed characters when the calm commit interval elapses.
+    /// Advances revealed characters for a single frame of `deltaTime` seconds.
     mutating func advance(deltaTime: TimeInterval, markdownAware: Bool) -> Bool {
         let backlog = pendingCharacters.count - pendingReadIndex
         guard backlog > 0 else {
             carry = 0
             smoothedVelocity = 0
-            pendingCommitElapsed = 0
             return false
         }
 
         let dt = min(max(deltaTime, 1.0 / 240.0), 1.0 / 20.0)
-        pendingCommitElapsed += dt
-        let shouldCommitNow = displayedText.isEmpty
-            || (isStreamFinished && backlog <= 4)
-            || pendingCommitElapsed >= textCommitInterval
-        guard shouldCommitNow else { return false }
-
-        let stepDelta = min(max(pendingCommitElapsed, 1.0 / 240.0), 1.0 / 15.0)
-        pendingCommitElapsed = 0
-
         let catchUp = isStreamFinished ? finishingCatchUpSeconds : activeCatchUpSeconds
         let minRate = isStreamFinished ? minFinishingRate : minActiveRate
         let desiredRate = max(minRate, Double(backlog) / catchUp)
-        let smoothing = 1.0 - exp(-stepDelta * velocityResponseRate)
+        let smoothing = 1.0 - exp(-dt * velocityResponseRate)
         if smoothedVelocity <= 0 {
             smoothedVelocity = desiredRate
         } else {
             smoothedVelocity += (desiredRate - smoothedVelocity) * smoothing
         }
 
-        carry += smoothedVelocity * stepDelta
+        carry += smoothedVelocity * dt
         var revealCount = min(backlog, Int(floor(carry)))
         guard revealCount > 0 else { return false }
         carry -= Double(revealCount)
@@ -679,7 +678,6 @@ struct StreamingTextPacer {
         pendingCharacters.removeAll(keepingCapacity: true)
         pendingReadIndex = 0
         carry = 0
-        pendingCommitElapsed = 0
         return true
     }
 
@@ -687,10 +685,9 @@ struct StreamingTextPacer {
 
     private let activeCatchUpSeconds = 0.075
     private let finishingCatchUpSeconds = 0.07
-    private let minActiveRate = 26.0
+    private let minActiveRate = 28.0
     private let minFinishingRate = 55.0
-    private let velocityResponseRate = 14.0
-    private let textCommitInterval: TimeInterval = 0.028
+    private let velocityResponseRate = 12.0
     private let maxMarkdownLookahead = 4
     private let compactionThreshold = 512
 
@@ -698,7 +695,6 @@ struct StreamingTextPacer {
     private var pendingReadIndex = 0
     private var carry = 0.0
     private var smoothedVelocity = 0.0
-    private var pendingCommitElapsed: TimeInterval = 0
 
     /// Extends a cut by a few buffered characters so short Markdown delimiters do not flash literally.
     private func markdownBoundaryLookahead(from startIndex: Int, initialCount: Int) -> Int {
@@ -750,9 +746,9 @@ struct StreamingFadeTracker {
         let alpha: CGFloat
     }
 
-    let fadeDuration: CFTimeInterval = 0.16
-    let maxTrailingUTF16Length = 4
-    let minimumAlpha = 0.18
+    let fadeDuration: CFTimeInterval = 0.18
+    let maxTrailingUTF16Length = 6
+    let minimumAlpha = 0.06
 
     var hasActiveSegments: Bool {
         !segments.isEmpty
@@ -775,36 +771,71 @@ struct StreamingFadeTracker {
         }
     }
 
-    mutating func recordReveal(range: NSRange, at now: CFTimeInterval) {
+    mutating func recordReveal(
+        range: NSRange,
+        in text: NSString? = nil,
+        at now: CFTimeInterval,
+        frameDuration: TimeInterval = 1.0 / 60.0
+    ) {
         guard range.length > 0, range.location >= 0 else { return }
-        clamp(toLength: range.location)
+        let units = composedRanges(for: range, in: text)
+        guard !units.isEmpty else { return }
 
-        if let lastIndex = segments.indices.last {
-            let last = segments[lastIndex]
-            if last.location + last.length == range.location,
-               abs(last.startTime - now) < 0.001 {
-                segments[lastIndex] = Segment(
-                    location: last.location,
-                    length: last.length + range.length,
-                    startTime: last.startTime
-                )
-                return
+        var selectedUnits: [NSRange] = []
+        var accumulatedUTF16 = 0
+        for unit in units.reversed() {
+            if !selectedUnits.isEmpty, accumulatedUTF16 + unit.length > maxTrailingUTF16Length {
+                break
             }
+            selectedUnits.append(unit)
+            accumulatedUTF16 += unit.length
         }
-        segments.append(Segment(location: range.location, length: range.length, startTime: now))
+        selectedUnits.reverse()
+
+        let effectiveAnchor = selectedUnits.first?.location ?? range.location
+        clamp(toLength: effectiveAnchor)
+
+        if selectedUnits.count == 1, let unit = selectedUnits.first {
+            if let lastIndex = segments.indices.last {
+                let last = segments[lastIndex]
+                if last.location + last.length == unit.location,
+                   abs(last.startTime - now) < 0.001 {
+                    segments[lastIndex] = Segment(
+                        location: last.location,
+                        length: last.length + unit.length,
+                        startTime: last.startTime
+                    )
+                    return
+                }
+            }
+            segments.append(Segment(location: unit.location, length: unit.length, startTime: now))
+            return
+        }
+
+        // Micro-stagger per composed character across one frame so multi-character bursts
+        // form a smooth horizontal gradient wave without splitting surrogate pairs.
+        let spread = min(max(frameDuration, 0.004), 0.016)
+        for (index, unit) in selectedUnits.enumerated() {
+            let fractionOlder = Double(selectedUnits.count - 1 - index) / Double(selectedUnits.count)
+            let unitStartTime = now - spread * fractionOlder
+            segments.append(Segment(location: unit.location, length: unit.length, startTime: unitStartTime))
+        }
     }
 
     mutating func evaluate(
         at now: CFTimeInterval,
-        maxLength: Int
+        maxLength: Int,
+        in text: NSString? = nil
     )
         -> (active: [FadeSlice], completed: [NSRange]) {
         clamp(toLength: maxLength)
         guard !segments.isEmpty else { return ([], []) }
 
-        // Only allow the trailing few UTF-16 units to fade at once; anything earlier settles
-        // immediately so rapid streaming reveals like a clean curtain instead of a shimmering block.
-        let fadeWindowStart = max(0, maxLength - maxTrailingUTF16Length)
+        var fadeWindowStart = max(0, maxLength - maxTrailingUTF16Length)
+        if fadeWindowStart > 0, let text, fadeWindowStart < text.length {
+            fadeWindowStart = text.rangeOfComposedCharacterSequence(at: fadeWindowStart).location
+        }
+
         var remaining: [Segment] = []
         var active: [FadeSlice] = []
         var completed: [NSRange] = []
@@ -831,9 +862,18 @@ struct StreamingFadeTracker {
             if elapsed >= fadeDuration {
                 completed.append(range)
             } else {
-                let progress = min(max(elapsed / fadeDuration, 0), 1)
-                let eased = 1.0 - pow(1.0 - progress, 3.0)
-                let alpha = CGFloat(minimumAlpha + (1.0 - minimumAlpha) * eased)
+                let timeProgress = min(max(elapsed / fadeDuration, 0), 1)
+                let timeEased = 1.0 - pow(1.0 - timeProgress, 3.0)
+                let timeAlpha = minimumAlpha + (1.0 - minimumAlpha) * timeEased
+
+                // Spatial gradient guarantees earlier trailing characters approach 1.0 cleanly
+                // before leaving the fade window, eliminating mid-fade opacity jumps.
+                let distanceFromEnd = max(0, maxLength - (activeLocation + activeLength))
+                let distanceProgress = min(1.0, Double(distanceFromEnd) / Double(maxTrailingUTF16Length))
+                let smoothstep = distanceProgress * distanceProgress * (3.0 - 2.0 * distanceProgress)
+                let distanceAlpha = minimumAlpha + (1.0 - minimumAlpha) * smoothstep
+
+                let alpha = CGFloat(max(timeAlpha, distanceAlpha))
                 active.append(FadeSlice(range: range, alpha: alpha))
                 remaining.append(Segment(location: activeLocation, length: activeLength, startTime: segment.startTime))
             }
@@ -852,6 +892,25 @@ struct StreamingFadeTracker {
     }
 
     private var segments: [Segment] = []
+
+    private func composedRanges(for range: NSRange, in text: NSString?) -> [NSRange] {
+        guard let text, text.length >= NSMaxRange(range) else {
+            return (0 ..< range.length).map { NSRange(location: range.location + $0, length: 1) }
+        }
+
+        var units: [NSRange] = []
+        var cursor = range.location
+        let limit = NSMaxRange(range)
+        while cursor < limit {
+            let unit = text.rangeOfComposedCharacterSequence(at: cursor)
+            guard unit.length > 0 else { break }
+            units.append(unit)
+            let nextCursor = NSMaxRange(unit)
+            guard nextCursor > cursor else { break }
+            cursor = nextCursor
+        }
+        return units
+    }
 }
 
 // MARK: - StreamingFrameDriver

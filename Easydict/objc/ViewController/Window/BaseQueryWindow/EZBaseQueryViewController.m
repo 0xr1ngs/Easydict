@@ -30,7 +30,8 @@ static NSString *const EZResultViewId = @"EZResultViewId";
 static NSString *const EZColumnId = @"EZColumnId";
 static NSTimeInterval const EZWindowHeightCoalescingInterval = 0.08;
 static NSTimeInterval const EZWindowHeightAnimationDuration = 0.18;
-static CGFloat const EZStreamingWindowHeightSmoothingSpeed = 7.5;
+static CGFloat const EZStreamingWindowHeightSmoothTime = 0.22;
+static CGFloat const EZStreamingWindowHeightMaxSpeed = 360.0;
 
 static NSString *const kDCSActiveDictionariesChangedDistributedNotification = @"kDCSActiveDictionariesChangedDistributedNotification";
 
@@ -98,6 +99,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 @property (nonatomic, strong, nullable) NSTimer *streamingWindowHeightTimer;
 @property (nonatomic, strong, nullable) EZDisplayLinkProxy *streamingWindowHeightProxy;
 @property (nonatomic, assign) CFTimeInterval streamingWindowHeightLastTimestamp;
+@property (nonatomic, assign) CGFloat streamingWindowHeightVelocity;
 @property (nonatomic, assign) CGFloat streamingTargetWindowHeight;
 @property (nonatomic, assign) BOOL hasStreamingTargetWindowHeight;
 
@@ -197,7 +199,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         }
         self.lastLayoutWidth = width;
 
-        if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+        if ([self shouldUseSmoothWindowHeightTransition]) {
             NSMutableIndexSet *updatedRows = [NSMutableIndexSet indexSet];
             BOOL requiresFullReload = NO;
             CGFloat cellWidth = MAX(1, width - 2 * EZHorizontalCellSpacing_10);
@@ -1360,7 +1362,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             [self.tableView reloadDataForRowIndexes:rowIndexes columnIndexes:[NSIndexSet indexSetWithIndex:0]];
         }
 
-        if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+        if ([self shouldUseSmoothWindowHeightTransition]) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             BOOL rowHeightsChanged = [self updateRowHeightsWithoutAnimation:rowIndexes];
@@ -1887,7 +1889,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     if (!rowIndexes.count) {
         return;
     }
-    if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+    if ([self shouldUseSmoothWindowHeightTransition]) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         BOOL rowHeightsChanged = [self updateRowHeightsWithoutAnimation:rowIndexes];
@@ -2089,6 +2091,16 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     return NO;
 }
 
+- (BOOL)hasActiveStreamingWindowHeightSmoother {
+    return self.streamingWindowHeightDisplayLink != nil || self.streamingWindowHeightTimer != nil;
+}
+
+- (BOOL)shouldUseSmoothWindowHeightTransition {
+    return [self hasActiveStreamingLayout] ||
+        [self hasActiveStreamingPresentation] ||
+        [self hasActiveStreamingWindowHeightSmoother];
+}
+
 - (void)updateWindowHeight {
     dispatch_block_on_main_safely(^{
         self.needsWindowHeightUpdate = YES;
@@ -2102,7 +2114,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             return;
         }
 
-        if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+        if ([self shouldUseSmoothWindowHeightTransition]) {
             [self updateStreamingWindowHeightSmoothly];
             return;
         }
@@ -2112,7 +2124,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(EZWindowHeightCoalescingInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             self.windowHeightUpdateScheduled = NO;
             if (!self.isUpdatingWindowFrameInternally && self.needsWindowHeightUpdate) {
-                if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+                if ([self shouldUseSmoothWindowHeightTransition]) {
                     [self updateStreamingWindowHeightSmoothly];
                 } else {
                     [self applyWindowHeightAnimated:YES];
@@ -2124,6 +2136,43 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 
 - (void)applyWindowHeight {
     [self applyWindowHeightAnimated:YES];
+}
+
++ (CGFloat)smoothDampHeightFrom:(CGFloat)currentHeight
+                             to:(CGFloat)targetHeight
+                       velocity:(nullable CGFloat *)velocity
+                     smoothTime:(CGFloat)smoothTime
+                       maxSpeed:(CGFloat)maxSpeed
+                      deltaTime:(CFTimeInterval)deltaTime {
+    CGFloat dt = MIN(MAX(deltaTime, 1.0 / 240.0), 1.0 / 20.0);
+    CGFloat safeSmoothTime = MAX(0.0001, smoothTime);
+    CGFloat omega = 2.0 / safeSmoothTime;
+
+    CGFloat x = omega * dt;
+    CGFloat expFactor = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+
+    CGFloat change = currentHeight - targetHeight;
+    CGFloat originalTarget = targetHeight;
+
+    CGFloat maxChange = MAX(0.0, maxSpeed) * safeSmoothTime;
+    change = MIN(MAX(change, -maxChange), maxChange);
+    CGFloat clampedTarget = currentHeight - change;
+
+    CGFloat currentVelocity = velocity ? *velocity : 0.0;
+    CGFloat temp = (currentVelocity + omega * change) * dt;
+    CGFloat nextVelocity = (currentVelocity - omega * temp) * expFactor;
+    CGFloat output = clampedTarget + (change + temp) * expFactor;
+
+    if ((originalTarget >= currentHeight && output > originalTarget) ||
+        (originalTarget <= currentHeight && output < originalTarget)) {
+        output = originalTarget;
+        nextVelocity = 0.0;
+    }
+
+    if (velocity) {
+        *velocity = nextVelocity;
+    }
+    return output;
 }
 
 + (CGRect)safeExpandedWindowFrameForCurrentFrame:(CGRect)currentFrame
@@ -2259,6 +2308,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     self.streamingWindowHeightTimer = nil;
     self.streamingWindowHeightProxy = nil;
     self.streamingWindowHeightLastTimestamp = 0;
+    self.streamingWindowHeightVelocity = 0;
     self.hasStreamingTargetWindowHeight = NO;
 }
 
@@ -2282,6 +2332,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     CGFloat currentHeight = window.height;
     CGFloat delta = targetHeight - currentHeight;
     if (fabs(delta) < EZLayoutGeometryTolerance_0_5) {
+        self.streamingWindowHeightVelocity = 0;
         [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
         self.lastLayoutWidth = self.scrollView.contentSize.width;
         self.isUpdatingWindowFrameInternally = YES;
@@ -2295,10 +2346,17 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         return;
     }
 
-    CGFloat factor = 1.0 - exp(-dt * EZStreamingWindowHeightSmoothingSpeed);
-    CGFloat nextHeight = currentHeight + delta * factor;
+    CGFloat velocity = self.streamingWindowHeightVelocity;
+    CGFloat nextHeight = [EZBaseQueryViewController smoothDampHeightFrom:currentHeight
+                                                                      to:targetHeight
+                                                                velocity:&velocity
+                                                              smoothTime:EZStreamingWindowHeightSmoothTime
+                                                                maxSpeed:EZStreamingWindowHeightMaxSpeed
+                                                               deltaTime:dt];
+    self.streamingWindowHeightVelocity = velocity;
     if (fabs(targetHeight - nextHeight) < EZLayoutGeometryTolerance_0_5) {
         nextHeight = targetHeight;
+        self.streamingWindowHeightVelocity = 0;
     }
 
     CGSize maxWindowSize = [EZLayoutManager.shared maximumWindowSize:self.windowType];
@@ -2378,7 +2436,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         }
         if (self.needsWindowHeightUpdate || contentHeightChanged) {
             // Updates received during the animation have already been coalesced.
-            if ([self hasActiveStreamingLayout] || [self hasActiveStreamingPresentation]) {
+            if ([self shouldUseSmoothWindowHeightTransition]) {
                 [self updateStreamingWindowHeightSmoothly];
             } else {
                 [self applyWindowHeightAnimated:YES];

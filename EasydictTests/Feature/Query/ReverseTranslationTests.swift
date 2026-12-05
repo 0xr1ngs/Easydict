@@ -315,6 +315,45 @@ struct ReverseTranslationTests {
         #expect(clamped.maxY <= screen.maxY)
     }
 
+    @Test("SmoothDamp caps rapid window unfold velocity and settles without overshoot")
+    func smoothDampCapsVelocityWithoutOvershoot() throws {
+        let controllerClass: AnyClass = try #require(NSClassFromString("EZBaseQueryViewController"))
+        let selector = NSSelectorFromString(
+            "smoothDampHeightFrom:to:velocity:smoothTime:maxSpeed:deltaTime:"
+        )
+        let method = try #require(class_getClassMethod(controllerClass, selector))
+        typealias SmoothDampIMP = @convention(c) (
+            AnyClass, Selector, CGFloat, CGFloat, UnsafeMutablePointer<CGFloat>?, CGFloat, CGFloat, CFTimeInterval
+        ) -> CGFloat
+        let smoothDamp = unsafeBitCast(method_getImplementation(method), to: SmoothDampIMP.self)
+
+        var height: CGFloat = 120
+        var velocity: CGFloat = 0
+        let dt: CFTimeInterval = 1.0 / 120.0
+        let maxSpeed: CGFloat = 360.0
+        var maxStepSeen: CGFloat = 0
+
+        for _ in 0 ..< 240 {
+            let next = smoothDamp(controllerClass, selector, height, 620, &velocity, 0.22, maxSpeed, dt)
+            maxStepSeen = max(maxStepSeen, next - height)
+            #expect(next >= height)
+            #expect(next <= 620)
+            height = next
+        }
+        #expect(maxStepSeen <= maxSpeed * dt + 0.05)
+        #expect(abs(height - 620) < 0.5)
+
+        // Shrinking must also avoid undershooting target height.
+        velocity = 0
+        for _ in 0 ..< 240 {
+            let next = smoothDamp(controllerClass, selector, height, 150, &velocity, 0.22, maxSpeed, dt)
+            #expect(next <= height)
+            #expect(next >= 150)
+            height = next
+        }
+        #expect(abs(height - 150) < 0.5)
+    }
+
     // MARK: Private
 
     private func makeResultUnavailable(
