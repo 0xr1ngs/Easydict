@@ -461,23 +461,51 @@ final class TranslationResultLabel: MarkdownLabel {
         guard let layoutManager, let textStorage else { return }
         let totalLength = textStorage.length
         let evaluated = fadeTracker.evaluate(at: now, maxLength: totalLength)
+        guard !evaluated.completed.isEmpty || !evaluated.active.isEmpty else { return }
 
+        var dirtyRect = NSRect.null
         effectiveAppearance.performAsCurrentDrawingAppearance {
             for range in evaluated.completed where range.length > 0 && NSMaxRange(range) <= totalLength {
                 layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range)
+                dirtyRect = dirtyRect.union(boundingRect(for: range, in: layoutManager))
             }
 
             let fallbackColor = resolvedTextForegroundColor
             for item in evaluated.active where item.range.length > 0 && NSMaxRange(item.range) <= totalLength {
                 textStorage.enumerateAttribute(.foregroundColor, in: item.range) { value, subRange, _ in
                     let baseColor = (value as? NSColor) ?? fallbackColor
-                    let rgbColor = baseColor.usingColorSpace(.deviceRGB) ?? baseColor
-                    let faded = rgbColor.withAlphaComponent(rgbColor.alphaComponent * item.alpha)
+                    // Resolve catalog colors into their native component space (P3/sRGB) without forcing deviceRGB.
+                    let componentColor = baseColor.usingType(.componentBased) ?? baseColor
+                    let faded = componentColor.withAlphaComponent(componentColor.alphaComponent * item.alpha)
                     layoutManager.addTemporaryAttributes([.foregroundColor: faded], forCharacterRange: subRange)
                 }
+                dirtyRect = dirtyRect.union(boundingRect(for: item.range, in: layoutManager))
             }
         }
-        needsDisplay = true
+        invalidateFadeRect(dirtyRect)
+    }
+
+    private func boundingRect(for characterRange: NSRange, in layoutManager: NSLayoutManager) -> NSRect {
+        guard let textContainer else { return .null }
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return .null }
+        var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        guard !rect.isNull, !rect.isEmpty else { return .null }
+        let origin = textContainerOrigin
+        rect.origin.x += origin.x
+        rect.origin.y += origin.y
+        return rect.insetBy(dx: -4, dy: -4)
+    }
+
+    private func invalidateFadeRect(_ dirtyRect: NSRect) {
+        if textContainer == nil {
+            needsDisplay = true
+        } else if !dirtyRect.isNull, !dirtyRect.isEmpty {
+            let clamped = dirtyRect.intersection(bounds)
+            if !clamped.isEmpty {
+                setNeedsDisplay(clamped)
+            }
+        }
     }
 
     private func clearAllTemporaryFadeAttributes() {
@@ -535,6 +563,7 @@ struct StreamingTextPacer {
         pendingReadIndex = 0
         carry = 0
         smoothedVelocity = 0
+        pendingCommitElapsed = 0
     }
 
     /// Updates the desired target string.
@@ -579,30 +608,41 @@ struct StreamingTextPacer {
         pendingCharacters.removeAll(keepingCapacity: true)
         pendingReadIndex = 0
         carry = 0
+        pendingCommitElapsed = 0
         return true
     }
 
-    /// Advances revealed characters for a single frame of `deltaTime` seconds.
+    /// Advances revealed characters when the calm commit interval elapses.
     mutating func advance(deltaTime: TimeInterval, markdownAware: Bool) -> Bool {
         let backlog = pendingCharacters.count - pendingReadIndex
         guard backlog > 0 else {
             carry = 0
             smoothedVelocity = 0
+            pendingCommitElapsed = 0
             return false
         }
 
         let dt = min(max(deltaTime, 1.0 / 240.0), 1.0 / 20.0)
+        pendingCommitElapsed += dt
+        let shouldCommitNow = displayedText.isEmpty
+            || (isStreamFinished && backlog <= 4)
+            || pendingCommitElapsed >= textCommitInterval
+        guard shouldCommitNow else { return false }
+
+        let stepDelta = min(max(pendingCommitElapsed, 1.0 / 240.0), 1.0 / 15.0)
+        pendingCommitElapsed = 0
+
         let catchUp = isStreamFinished ? finishingCatchUpSeconds : activeCatchUpSeconds
         let minRate = isStreamFinished ? minFinishingRate : minActiveRate
         let desiredRate = max(minRate, Double(backlog) / catchUp)
-        let smoothing = 1.0 - exp(-dt * velocityResponseRate)
+        let smoothing = 1.0 - exp(-stepDelta * velocityResponseRate)
         if smoothedVelocity <= 0 {
             smoothedVelocity = desiredRate
         } else {
             smoothedVelocity += (desiredRate - smoothedVelocity) * smoothing
         }
 
-        carry += smoothedVelocity * dt
+        carry += smoothedVelocity * stepDelta
         var revealCount = min(backlog, Int(floor(carry)))
         guard revealCount > 0 else { return false }
         carry -= Double(revealCount)
@@ -639,16 +679,18 @@ struct StreamingTextPacer {
         pendingCharacters.removeAll(keepingCapacity: true)
         pendingReadIndex = 0
         carry = 0
+        pendingCommitElapsed = 0
         return true
     }
 
     // MARK: Private
 
-    private let activeCatchUpSeconds = 0.20
-    private let finishingCatchUpSeconds = 0.12
-    private let minActiveRate = 32.0
+    private let activeCatchUpSeconds = 0.075
+    private let finishingCatchUpSeconds = 0.07
+    private let minActiveRate = 26.0
     private let minFinishingRate = 55.0
-    private let velocityResponseRate = 10.0
+    private let velocityResponseRate = 14.0
+    private let textCommitInterval: TimeInterval = 0.028
     private let maxMarkdownLookahead = 4
     private let compactionThreshold = 512
 
@@ -656,6 +698,7 @@ struct StreamingTextPacer {
     private var pendingReadIndex = 0
     private var carry = 0.0
     private var smoothedVelocity = 0.0
+    private var pendingCommitElapsed: TimeInterval = 0
 
     /// Extends a cut by a few buffered characters so short Markdown delimiters do not flash literally.
     private func markdownBoundaryLookahead(from startIndex: Int, initialCount: Int) -> Int {
@@ -707,7 +750,9 @@ struct StreamingFadeTracker {
         let alpha: CGFloat
     }
 
-    let fadeDuration: CFTimeInterval = 0.22
+    let fadeDuration: CFTimeInterval = 0.16
+    let maxTrailingUTF16Length = 4
+    let minimumAlpha = 0.18
 
     var hasActiveSegments: Bool {
         !segments.isEmpty
@@ -757,21 +802,40 @@ struct StreamingFadeTracker {
         clamp(toLength: maxLength)
         guard !segments.isEmpty else { return ([], []) }
 
+        // Only allow the trailing few UTF-16 units to fade at once; anything earlier settles
+        // immediately so rapid streaming reveals like a clean curtain instead of a shimmering block.
+        let fadeWindowStart = max(0, maxLength - maxTrailingUTF16Length)
         var remaining: [Segment] = []
         var active: [FadeSlice] = []
         var completed: [NSRange] = []
 
         for segment in segments {
+            let segmentEnd = segment.location + segment.length
+            if segmentEnd <= fadeWindowStart {
+                completed.append(NSRange(location: segment.location, length: segment.length))
+                continue
+            }
+
+            var activeLocation = segment.location
+            var activeLength = segment.length
+            if activeLocation < fadeWindowStart {
+                let promotedLength = fadeWindowStart - activeLocation
+                completed.append(NSRange(location: activeLocation, length: promotedLength))
+                activeLocation = fadeWindowStart
+                activeLength -= promotedLength
+            }
+
+            guard activeLength > 0 else { continue }
+            let range = NSRange(location: activeLocation, length: activeLength)
             let elapsed = now - segment.startTime
-            let range = NSRange(location: segment.location, length: segment.length)
             if elapsed >= fadeDuration {
                 completed.append(range)
             } else {
                 let progress = min(max(elapsed / fadeDuration, 0), 1)
                 let eased = 1.0 - pow(1.0 - progress, 3.0)
-                let alpha = CGFloat(max(0.02, eased))
+                let alpha = CGFloat(minimumAlpha + (1.0 - minimumAlpha) * eased)
                 active.append(FadeSlice(range: range, alpha: alpha))
-                remaining.append(segment)
+                remaining.append(Segment(location: activeLocation, length: activeLength, startTime: segment.startTime))
             }
         }
 

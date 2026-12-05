@@ -37,7 +37,7 @@
         NSLayoutManager *layoutManager = self.layoutManager;
         if (self.frame.size.width > 0 &&
             !textContainer.heightTracksTextView &&
-            fabs(textContainer.containerSize.width - renderWidth) < 0.01) {
+            fabs(textContainer.containerSize.width - renderWidth) < 0.5) {
             [layoutManager glyphRangeForTextContainer:textContainer];
             CGFloat usedHeight = ceil([layoutManager usedRectForTextContainer:textContainer].size.height);
             return usedHeight + textContainerInset.height * 2;

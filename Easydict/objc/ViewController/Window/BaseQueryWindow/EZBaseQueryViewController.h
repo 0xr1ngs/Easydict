@@ -85,6 +85,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Discard cached dictionary WebViews when the query window has been idle.
 - (void)discardDictionaryWebViews;
 
+/// Computes a safe window frame that anchors top while room exists below, then pins bottom and expands upward.
++ (CGRect)safeExpandedWindowFrameForCurrentFrame:(CGRect)currentFrame
+                                    targetHeight:(CGFloat)targetHeight
+                                 maxWindowHeight:(CGFloat)maxWindowHeight
+                              screenVisibleFrame:(CGRect)screenVisibleFrame;
+
 @end
 
 NS_ASSUME_NONNULL_END

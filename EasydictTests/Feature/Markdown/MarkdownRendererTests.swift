@@ -425,50 +425,53 @@ struct MarkdownRendererTests {
         }
     }
 
-    @Test("Streaming pacer accumulates 120Hz sub-character carries and honors Markdown boundaries")
+    @Test("Streaming pacer uses calm commit cadence and honors Markdown boundaries")
     func streamingTextPacerProgression() {
         var pacer = StreamingTextPacer()
-        _ = pacer.updateTarget("**Hello**, world!", isStreamFinished: false)
+        _ = pacer.updateTarget("**Hello**, world! Streaming softly.", isStreamFinished: false)
         #expect(!pacer.isCaughtUp)
 
-        var stepCount = 0
-        while !pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true), stepCount < 20 {
-            stepCount += 1
-        }
-        #expect(stepCount > 0)
+        // First commit from empty is immediate and extends across the `**` delimiter.
+        #expect(pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true))
         #expect(pacer.displayedText.hasPrefix("**"))
+
+        // Sub-commit 120Hz frame waits for the calm ~28ms text commit interval.
+        #expect(!pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true))
 
         for _ in 0 ..< 120 {
             _ = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
         }
-        #expect(pacer.displayedText == "**Hello**, world!")
+        #expect(pacer.displayedText == "**Hello**, world! Streaming softly.")
         #expect(pacer.isCaughtUp)
 
         // Post-stream cleanup that alters leading text snaps cleanly instead of re-typing.
-        let didSnap = pacer.updateTarget("Hello, world", isStreamFinished: true)
+        let didSnap = pacer.updateTarget("Hello, world! Streaming softly", isStreamFinished: true)
         #expect(didSnap)
-        #expect(pacer.displayedText == "Hello, world")
+        #expect(pacer.displayedText == "Hello, world! Streaming softly")
         #expect(pacer.isCaughtUp)
     }
 
-    @Test("Streaming fade tracker eases alpha out and expires completed ranges")
+    @Test("Streaming fade tracker caps trailing fade window and promotes earlier characters")
     func streamingFadeTrackerLifecycle() {
         var tracker = StreamingFadeTracker()
-        tracker.recordReveal(range: NSRange(location: 0, length: 5), at: 10.0)
+        tracker.recordReveal(range: NSRange(location: 0, length: 10), at: 10.0)
 
-        let early = tracker.evaluate(at: 10.0, maxLength: 5)
+        let early = tracker.evaluate(at: 10.0, maxLength: 10)
+        #expect(early.completed == [NSRange(location: 0, length: 6)])
         #expect(early.active.count == 1)
-        #expect(early.completed.isEmpty)
-        #expect(early.active[0].alpha < 0.1)
+        #expect(early.active[0].range == NSRange(location: 6, length: 4))
+        #expect(early.active[0].alpha >= 0.17)
+        #expect(early.active[0].alpha <= 0.25)
 
-        let mid = tracker.evaluate(at: 10.11, maxLength: 5)
+        let mid = tracker.evaluate(at: 10.08, maxLength: 10)
+        #expect(mid.completed.isEmpty)
         #expect(mid.active.count == 1)
         #expect(mid.active[0].alpha > early.active[0].alpha)
         #expect(mid.active[0].alpha < 1.0)
 
-        let done = tracker.evaluate(at: 10.25, maxLength: 5)
+        let done = tracker.evaluate(at: 10.20, maxLength: 10)
         #expect(done.active.isEmpty)
-        #expect(done.completed == [NSRange(location: 0, length: 5)])
+        #expect(done.completed == [NSRange(location: 6, length: 4)])
         #expect(!tracker.hasActiveSegments)
     }
 

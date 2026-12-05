@@ -274,6 +274,47 @@ struct ReverseTranslationTests {
         #expect(!updateInPlace(cell, selector, result).boolValue)
     }
 
+    @Test("Expanded window anchors top in open space, then pins bottom and grows upward")
+    func expandedWindowPinsBottomAndGrowsUpward() throws {
+        let controllerClass: AnyClass = try #require(NSClassFromString("EZBaseQueryViewController"))
+        let selector = NSSelectorFromString(
+            "safeExpandedWindowFrameForCurrentFrame:targetHeight:maxWindowHeight:screenVisibleFrame:"
+        )
+        let method = try #require(class_getClassMethod(controllerClass, selector))
+        typealias ExpandedFrameIMP = @convention(c) (AnyClass, Selector, CGRect, CGFloat, CGFloat, CGRect) -> CGRect
+        let expandedFrame = unsafeBitCast(method_getImplementation(method), to: ExpandedFrameIMP.self)
+
+        let screen = CGRect(x: 0, y: 40, width: 1440, height: 860)
+
+        // Upper screen with ample space below: top edge stays anchored, bottom expands downward.
+        let upperStart = CGRect(x: 200, y: 600, width: 520, height: 120)
+        let upperExpanded = expandedFrame(controllerClass, selector, upperStart, 260, 600, screen)
+        #expect(upperExpanded.maxY == upperStart.maxY)
+        #expect(upperExpanded.minY == 460)
+        #expect(upperExpanded.height == 260)
+
+        // Near bottom of screen: window bottom pins to screen bottom and top grows upward.
+        let nearBottomStart = CGRect(x: 200, y: 50, width: 520, height: 120)
+        let bottomPinned = expandedFrame(controllerClass, selector, nearBottomStart, 350, 600, screen)
+        #expect(bottomPinned.minY == screen.minY)
+        #expect(bottomPinned.height == 350)
+        #expect(bottomPinned.maxY == 390)
+
+        // Multi-monitor negative visibleFrame origin still pins bottom and grows upward.
+        let secondaryScreen = CGRect(x: 0, y: -1080, width: 1920, height: 1055)
+        let secondaryStart = CGRect(x: 200, y: -1060, width: 520, height: 120)
+        let secondaryExpanded = expandedFrame(controllerClass, selector, secondaryStart, 300, 600, secondaryScreen)
+        #expect(secondaryExpanded.minY == -1080)
+        #expect(secondaryExpanded.height == 300)
+        #expect(secondaryExpanded.maxY == -780)
+
+        // Oversized target clamps to screen height without pushing top past menu bar.
+        let clamped = expandedFrame(controllerClass, selector, nearBottomStart, 1200, 1200, screen)
+        #expect(clamped.minY == screen.minY)
+        #expect(clamped.height == screen.height)
+        #expect(clamped.maxY <= screen.maxY)
+    }
+
     // MARK: Private
 
     private func makeResultUnavailable(

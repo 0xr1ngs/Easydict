@@ -30,7 +30,7 @@ static NSString *const EZResultViewId = @"EZResultViewId";
 static NSString *const EZColumnId = @"EZColumnId";
 static NSTimeInterval const EZWindowHeightCoalescingInterval = 0.08;
 static NSTimeInterval const EZWindowHeightAnimationDuration = 0.18;
-static CGFloat const EZStreamingWindowHeightSmoothingSpeed = 16.0;
+static CGFloat const EZStreamingWindowHeightSmoothingSpeed = 7.5;
 
 static NSString *const kDCSActiveDictionariesChangedDistributedNotification = @"kDCSActiveDictionariesChangedDistributedNotification";
 
@@ -2126,6 +2126,36 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     [self applyWindowHeightAnimated:YES];
 }
 
++ (CGRect)safeExpandedWindowFrameForCurrentFrame:(CGRect)currentFrame
+                                    targetHeight:(CGFloat)targetHeight
+                                 maxWindowHeight:(CGFloat)maxWindowHeight
+                              screenVisibleFrame:(CGRect)screenVisibleFrame {
+    CGFloat clampedHeight = MIN(targetHeight, maxWindowHeight);
+    CGFloat visibleHeight = CGRectGetHeight(screenVisibleFrame);
+    if (visibleHeight > 0) {
+        clampedHeight = MIN(clampedHeight, visibleHeight);
+    }
+    clampedHeight = MAX(1.0, clampedHeight);
+
+    CGFloat windowTop = NSMaxY(currentFrame);
+    CGFloat newY = windowTop - clampedHeight;
+
+    if (visibleHeight > 0) {
+        CGFloat screenMinY = NSMinY(screenVisibleFrame);
+        CGFloat screenMaxY = NSMaxY(screenVisibleFrame);
+        // Pin bottom at the screen bottom safe area so further growth expands smoothly upward.
+        if (newY < screenMinY) {
+            newY = screenMinY;
+        }
+        if (newY + clampedHeight > screenMaxY) {
+            newY = screenMaxY - clampedHeight;
+        }
+    }
+
+    CGRect candidate = CGRectMake(CGRectGetMinX(currentFrame), newY, CGRectGetWidth(currentFrame), clampedHeight);
+    return [EZCoordinateUtils getSafeAreaFrame:candidate inScreenVisibleFrame:screenVisibleFrame];
+}
+
 - (CGRect)targetSafeWindowFrameForWindow:(NSWindow *)window
                            performLayout:(BOOL)performLayout
                          tableViewHeight:(nullable CGFloat *)outTableViewHeight {
@@ -2147,24 +2177,16 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     scrollViewHeight = MIN(scrollViewHeight, maxWindowSize.height - titleBarHeight);
 
     CGFloat showingWindowHeight = scrollViewHeight + titleBarHeight;
-    showingWindowHeight = MIN(showingWindowHeight, maxWindowSize.height);
 
     // Use the window's current screen. The cached one only refreshes on clicks,
     // so on multi-monitor setups it can yank the window back to the old display.
     // window.screen picks the display with the largest overlap, which handles
     // cross-screen drags better than our own first-intersect lookup.
     NSScreen *currentScreen = window.screen ?: [EZCoordinateUtils screenForRect:window.frame] ?: NSScreen.mainScreen;
-    CGRect screenVisibleFrame = currentScreen.visibleFrame;
-
-    // Keep the window top fixed: content only extends downward, and scrolls once it reaches the screen bottom,
-    // instead of pushing the whole window up.
-    CGFloat windowTop = NSMaxY(window.frame);
-    CGFloat heightToScreenBottom = windowTop - NSMinY(screenVisibleFrame);
-    CGFloat minimumWindowHeight = [EZLayoutManager.shared minimumWindowSize:self.windowType].height;
-    showingWindowHeight = MIN(showingWindowHeight, MAX(heightToScreenBottom, minimumWindowHeight + titleBarHeight));
-
-    CGRect newFrame = CGRectMake(window.x, windowTop - showingWindowHeight, window.width, showingWindowHeight);
-    return [EZCoordinateUtils getSafeAreaFrame:newFrame inScreenVisibleFrame:screenVisibleFrame];
+    return [EZBaseQueryViewController safeExpandedWindowFrameForCurrentFrame:window.frame
+                                                                targetHeight:showingWindowHeight
+                                                             maxWindowHeight:maxWindowSize.height
+                                                          screenVisibleFrame:currentScreen.visibleFrame];
 }
 
 - (void)updateStreamingWindowHeightSmoothly {
@@ -2189,7 +2211,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     self.streamingTargetWindowHeight = targetHeight;
     self.hasStreamingTargetWindowHeight = YES;
 
-    if (fabs(window.height - targetHeight) < EZLayoutGeometryTolerance_0_5) {
+    if (ez_frame_equal_with_tolerance(window.frame, safeFrame, EZLayoutGeometryTolerance_0_5)) {
         [self stopStreamingWindowHeightSmoother];
         [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
         return;
@@ -2279,10 +2301,12 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         nextHeight = targetHeight;
     }
 
-    CGFloat windowTop = NSMaxY(window.frame);
+    CGSize maxWindowSize = [EZLayoutManager.shared maximumWindowSize:self.windowType];
     NSScreen *currentScreen = window.screen ?: [EZCoordinateUtils screenForRect:window.frame] ?: NSScreen.mainScreen;
-    CGRect nextFrame = CGRectMake(window.x, windowTop - nextHeight, window.width, nextHeight);
-    CGRect safeNextFrame = [EZCoordinateUtils getSafeAreaFrame:nextFrame inScreenVisibleFrame:currentScreen.visibleFrame];
+    CGRect safeNextFrame = [EZBaseQueryViewController safeExpandedWindowFrameForCurrentFrame:window.frame
+                                                                                targetHeight:nextHeight
+                                                                             maxWindowHeight:maxWindowSize.height
+                                                                          screenVisibleFrame:currentScreen.visibleFrame];
     CGFloat safeNextHeight = CGRectGetHeight(safeNextFrame);
 
     [self limitHeightOfWindow:window
