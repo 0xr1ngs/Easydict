@@ -432,11 +432,13 @@ struct MarkdownRendererTests {
         #expect(!pacer.isCaughtUp)
 
         // First commit from empty is immediate and extends across the `**` delimiter.
-        #expect(pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true))
+        let firstCommit = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        #expect(firstCommit)
         #expect(pacer.displayedText.hasPrefix("**"))
 
         // Sub-commit 120Hz frame waits for the calm ~28ms text commit interval.
-        #expect(!pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true))
+        let throttledFrame = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        #expect(!throttledFrame)
 
         for _ in 0 ..< 120 {
             _ = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)

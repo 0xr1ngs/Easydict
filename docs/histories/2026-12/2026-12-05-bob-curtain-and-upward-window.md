@@ -17,7 +17,7 @@
 - `TranslationResultLabel.swift`：去除渐显前景色 `.deviceRGB` 转换（改用 `usingType(.componentBased)` 保持原生 P3/sRGB 亮度一致），将 `needsDisplay = true` 改为基于 `NSLayoutManager.boundingRect` 的局部脏矩形刷新；在 `StreamingFadeTracker` 中限制末尾最多 4 个 UTF-16 单元处于渐显期（`0.16s`、`0.18 -> 1.0`），并将 `StreamingTextPacer` 调整为 `28ms` 沉稳提交配 `0.075s` 快速追赶。
 - `NSTextView+Height.m`：将容器宽度快路径容差从 `0.01` 放宽到 `0.5`，减少流式测量期间无意义的 `TextContainer` 宽度重置。
 - `EZBaseQueryViewController.{h,m}`：将流式窗口平滑阻尼调柔和至 `7.5` 实现卷帘展开节奏，提取并应用 `+safeExpandedWindowFrameForCurrentFrame:targetHeight:maxWindowHeight:screenVisibleFrame:` 替代 `heightToScreenBottom` 硬截断——有余量时保持顶部锚定下展，触及屏幕可见底边后锁底并平滑上移顶边，且在 `updateStreamingWindowHeightSmoothly` 中校验完整 frame 差异。
-- `MarkdownRendererTests.swift`、`ReverseTranslationTests.swift`：更新渐显尾部 4 字窗口、28ms 提交节拍及上下屏/多屏负坐标触底向上扩窗单元测试。
+- `MarkdownRendererTests.swift`、`ReverseTranslationTests.swift`：更新渐显尾部 4 字窗口、28ms 提交节拍及上下屏/多屏负坐标触底向上扩窗单元测试（并避免在 `#expect` 宏内直接调用值类型 `mutating` 方法 `advance`）。
 
 ### 设计意图
 
@@ -30,7 +30,8 @@
 - `clang -fsyntax-only -fobjc-arc -mmacosx-version-min=13.0 -Wall -Wextra -Werror Easydict/objc/Utility/EZCategory/NSTextView+Height/NSTextView+Height.m`：通过
 - `clang -fobjc-arc -mmacosx-version-min=13.0 -Wall -Wextra -Werror -framework Cocoa`（窗口触底向上扩窗几何验证）：通过（`OBJC_WINDOW_GEOMETRY_PASSED`）
 - `swiftc -parse-as-library -target arm64-apple-macos13.0` 运行时验证：通过（`ALL_SWIFT_RUNTIME_CHECKS_PASSED`）
-- 独立 `research` subagent 两轮审查通过，无 P0–P3 缺陷；本地无 `Xcode.app`，完整 Xcode 联编与 `xcodebuild test` 待 CI 验证。
+- 独立 `research` subagent 两轮审查通过，无 P0–P3 缺陷；本地无 `Xcode.app`，已修复 Swift Testing `#expect` 宏内 `mutating` 调用编译错误并重跑 `git diff --check`、`swiftc -parse` 通过。
+- GitHub Actions Run `47535817218` Attempt #1：`Build & Package (macOS Release)` 通过，`Test (macOS Debug)` 因上述测试宏编译错误失败。
 
 ### 受影响文件
 
