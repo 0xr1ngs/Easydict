@@ -331,6 +331,11 @@ open class QueryService: NSObject {
         nil
     }
 
+    /// Whether this service connects to a local AI runtime (e.g. Ollama or localhost OpenAI-compatible server).
+    @objc open var isLocalAIService: Bool {
+        false
+    }
+
     /// Word direct link. If nil, fallback to `link`.
     open func wordLink(_ queryModel: QueryModel) -> String? {
         link()

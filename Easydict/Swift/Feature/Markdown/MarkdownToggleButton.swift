@@ -7,7 +7,6 @@
 //
 
 import AppKit
-import SFSafeSymbols
 
 /// Switches between rendered Markdown and its source.
 @objc(EDMarkdownToggleButton)
@@ -39,11 +38,50 @@ final class MarkdownToggleButton: EZHoverButton {
         }
     }
 
+    /// Draws a crisp vector template Markdown badge (`M↓`) proportioned to match 16×16 toolbar icons.
+    static func makeMarkdownBadgeImage() -> NSImage {
+        let size = NSSize(width: 17, height: 12)
+        let image = NSImage(size: size, flipped: true) { _ in
+            NSColor.black.setStroke()
+
+            let borderRect = NSRect(x: 0.75, y: 0.75, width: 15.5, height: 10.5)
+            let borderPath = NSBezierPath(roundedRect: borderRect, xRadius: 2.2, yRadius: 2.2)
+            borderPath.lineWidth = 1.2
+            borderPath.stroke()
+
+            let mPath = NSBezierPath()
+            mPath.lineWidth = 1.3
+            mPath.lineCapStyle = .round
+            mPath.lineJoinStyle = .round
+            mPath.move(to: NSPoint(x: 3.3, y: 8.6))
+            mPath.line(to: NSPoint(x: 3.3, y: 3.4))
+            mPath.line(to: NSPoint(x: 6.0, y: 6.4))
+            mPath.line(to: NSPoint(x: 8.7, y: 3.4))
+            mPath.line(to: NSPoint(x: 8.7, y: 8.6))
+            mPath.stroke()
+
+            let arrowPath = NSBezierPath()
+            arrowPath.lineWidth = 1.3
+            arrowPath.lineCapStyle = .round
+            arrowPath.lineJoinStyle = .round
+            arrowPath.move(to: NSPoint(x: 12.6, y: 3.3))
+            arrowPath.line(to: NSPoint(x: 12.6, y: 8.4))
+            arrowPath.move(to: NSPoint(x: 10.8, y: 6.7))
+            arrowPath.line(to: NSPoint(x: 12.6, y: 8.6))
+            arrowPath.line(to: NSPoint(x: 14.4, y: 6.7))
+            arrowPath.stroke()
+
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     // MARK: Private
 
     private func configure() {
         cornerRadius = 5
-        image = NSImage(systemSymbol: .docRichtext)
+        image = Self.makeMarkdownBadgeImage()
 
         clickBlock = { [weak self] _ in
             self?.clickAction?()

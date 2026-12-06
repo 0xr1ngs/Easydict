@@ -256,7 +256,7 @@ struct ReverseTranslationTests {
         #expect(body.subviews.map(ObjectIdentifier.init) == initialSubviews)
         let wideStreamingHeight = result.viewHeight
         #expect(wideStreamingHeight > initialHeight)
-        let updatedTexts = body.subviews.compactMap { ($0 as? NSTextView)?.string }
+        let updatedTexts = descendantTextViews(in: body).map(\.string)
         #expect(updatedTexts.contains(longStreamingText))
 
         // Shrinking column width when a vertical scroller appears must still update in place.
@@ -354,7 +354,184 @@ struct ReverseTranslationTests {
         #expect(abs(height - 150) < 0.5)
     }
 
+    @Test("Local AI endpoints are detected and omit disabled link buttons when no web link exists")
+    func localAIServiceHidesEmptyLinkButtonAndKeepsCloudLink() throws {
+        #expect(StreamService.isLocalEndpoint("http://127.0.0.1:12888/v1/chat/completions"))
+        #expect(StreamService.isLocalEndpoint("http://localhost:11434/v1/chat/completions"))
+        #expect(StreamService.isLocalEndpoint("http://[::1]:8080/v1/chat/completions"))
+        #expect(StreamService.isLocalEndpoint("http://mac-studio.local:8000/v1/chat/completions"))
+        #expect(StreamService.isLocalEndpoint("http://0.0.0.0:8000/v1/chat/completions"))
+        #expect(!StreamService.isLocalEndpoint("https://api.openai.com/v1/chat/completions"))
+        #expect(!StreamService.isLocalEndpoint("https://api.deepseek.com/v1/chat/completions"))
+        #expect(!StreamService.isLocalEndpoint(""))
+        #expect(!StreamService.isLocalEndpoint("not a url"))
+
+        let cellType = try #require(NSClassFromString("EZResultView") as? NSView.Type)
+        let linkButtonType: AnyClass = try #require(NSClassFromString("EZOpenLinkButton"))
+
+        let localCell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        let localService = ReverseTranslationService()
+        localService.streaming = true
+        localService.localAI = true
+        let localResult = QueryResult()
+        localService.result = localResult
+        localResult.translatedResults = ["本地 AI 译文。"]
+        localResult.isShowing = true
+        localResult.isStreamFinished = true
+        localCell.setValue(localService, forKey: "service")
+        localCell.setValue(localResult, forKey: "result")
+
+        let localBody = try #require(localCell.value(forKey: "wordResultView") as? NSView)
+        let localHasLinkButton = localBody.subviews.contains { $0.isKind(of: linkButtonType) }
+        #expect(!localHasLinkButton)
+
+        let cloudCell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        let cloudService = ReverseTranslationService()
+        cloudService.streaming = true
+        cloudService.localAI = false
+        let cloudResult = QueryResult()
+        cloudService.result = cloudResult
+        cloudResult.translatedResults = ["云端 AI 译文。"]
+        cloudResult.isShowing = true
+        cloudResult.isStreamFinished = true
+        cloudCell.setValue(cloudService, forKey: "service")
+        cloudCell.setValue(cloudResult, forKey: "result")
+
+        let cloudBody = try #require(cloudCell.value(forKey: "wordResultView") as? NSView)
+        let cloudHasLinkButton = cloudBody.subviews.contains { $0.isKind(of: linkButtonType) }
+        #expect(cloudHasLinkButton)
+
+        // Local AI service with an explicit web link must keep its link button.
+        let localWithLinkCell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        let localWithLinkService = ReverseTranslationService()
+        localWithLinkService.streaming = true
+        localWithLinkService.localAI = true
+        localWithLinkService.customLink = "https://example.com/local"
+        let localWithLinkResult = QueryResult()
+        localWithLinkService.result = localWithLinkResult
+        localWithLinkResult.translatedResults = ["带链接的本地 AI 译文。"]
+        localWithLinkResult.isShowing = true
+        localWithLinkResult.isStreamFinished = true
+        localWithLinkCell.setValue(localWithLinkService, forKey: "service")
+        localWithLinkCell.setValue(localWithLinkResult, forKey: "result")
+
+        let localWithLinkBody = try #require(localWithLinkCell.value(forKey: "wordResultView") as? NSView)
+        let localWithLinkHasButton = localWithLinkBody.subviews.contains { $0.isKind(of: linkButtonType) }
+        #expect(localWithLinkHasButton)
+    }
+
+    @Test("Streaming card height steps smoothly in lockstep and preserves big-word layout without clipping")
+    func streamingCardHeightSmoothSteppingAndBigWordLayout() throws {
+        let cellType = try #require(NSClassFromString("EZResultView") as? NSView.Type)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+
+        // 1. Streaming big-word dictionary query must reserve bigWordLabel height so text is never clipped.
+        let bigWordCell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        window.contentView?.addSubview(bigWordCell)
+        let bigWordService = ReverseTranslationService()
+        bigWordService.streaming = true
+        let bigWordResult = QueryResult()
+        bigWordService.result = bigWordResult
+        bigWordResult.queryText = "hello"
+        bigWordResult.queryModel.userSourceLanguage = .english
+        bigWordResult.showBigWord = true
+        bigWordResult.translatedResults = ["你好；喂\n用于问候或打招呼。"]
+        bigWordResult.isShowing = true
+        bigWordResult.isStreamFinished = true
+        bigWordCell.setValue(bigWordService, forKey: "service")
+        bigWordCell.setValue(bigWordResult, forKey: "result")
+        bigWordCell.setFrameSize(NSSize(width: 504, height: bigWordResult.viewHeight))
+        bigWordCell.layoutSubtreeIfNeeded()
+
+        let bigWordBody = try #require(bigWordCell.value(forKey: "wordResultView") as? NSView)
+        let bigWordLabel = try #require(bigWordBody.subviews.first { $0 is NSTextView })
+        let clipView = try #require(bigWordBody.value(forKey: "streamingTextClipView") as? NSView)
+        let resultLabel = try #require(bigWordBody.value(forKey: "streamingResultLabel") as? NSView)
+        #expect(bigWordLabel.frame.height > 20)
+        #expect(clipView.frame.height >= resultLabel.frame.height - 0.5)
+        bigWordCell.removeFromSuperview()
+
+        // 2. Visible streaming card defers height growth and steps smoothly via SmoothDamp without jumping.
+        let cell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        window.contentView?.addSubview(cell)
+        let service = ReverseTranslationService()
+        service.streaming = true
+        let result = QueryResult()
+        service.result = result
+        result.translatedResults = ["短句。"]
+        result.isShowing = true
+        result.isStreamFinished = false
+        cell.setValue(service, forKey: "service")
+        cell.setValue(result, forKey: "result")
+
+        let initialHeight = result.viewHeight
+        let updateSelector = NSSelectorFromString("updateStreamingResultIfPossible:")
+        let updateMethod = try #require(class_getInstanceMethod(cellType, updateSelector))
+        typealias UpdateStreamingIMP = @convention(c) (AnyObject, Selector, AnyObject) -> ObjCBool
+        let updateInPlace = unsafeBitCast(method_getImplementation(updateMethod), to: UpdateStreamingIMP.self)
+
+        let stepSelector = NSSelectorFromString("stepStreamingHeightWithDeltaTime:smoothTime:maxSpeed:")
+        let stepMethod = try #require(class_getInstanceMethod(cellType, stepSelector))
+        typealias StepHeightIMP = @convention(c) (AnyObject, Selector, CFTimeInterval, CGFloat, CGFloat) -> ObjCBool
+        let stepHeight = unsafeBitCast(method_getImplementation(stepMethod), to: StepHeightIMP.self)
+
+        let snapSelector = NSSelectorFromString("snapStreamingHeightToTarget")
+        let snapMethod = try #require(class_getInstanceMethod(cellType, snapSelector))
+        typealias SnapHeightIMP = @convention(c) (AnyObject, Selector) -> ObjCBool
+        let snapHeight = unsafeBitCast(method_getImplementation(snapMethod), to: SnapHeightIMP.self)
+
+        // Non-prefix rewrite triggers synchronous snap in pacer while deferring card height smoothly.
+        let longRewrittenText = String(
+            repeating: "这是一段重写后明显变长的流式译文，用来验证卡片高度与底部工具栏平滑步进展开。",
+            count: 6
+        )
+        result.translatedResults = [longRewrittenText]
+        result.isStreamFinished = true
+        let didReuse = updateInPlace(cell, updateSelector, result).boolValue
+        #expect(didReuse)
+
+        if window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let body = try #require(cell.value(forKey: "wordResultView") as? NSView)
+            let targetHeight = try #require(body.value(forKey: "targetViewHeight") as? CGFloat)
+            let pending = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
+            #expect(targetHeight + 30 > initialHeight)
+            #expect(pending)
+            #expect(result.viewHeight == initialHeight)
+
+            let didStep = stepHeight(cell, stepSelector, 1.0 / 60.0, 0.22, 360.0).boolValue
+            #expect(didStep)
+            #expect(result.viewHeight > initialHeight)
+            #expect(result.viewHeight < targetHeight + 30)
+
+            let didSnap = snapHeight(cell, snapSelector).boolValue
+            #expect(didSnap)
+            let pendingAfterSnap = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
+            #expect(!pendingAfterSnap)
+            #expect(abs(result.viewHeight - (targetHeight + 30)) < 0.5)
+        }
+        cell.removeFromSuperview()
+    }
+
     // MARK: Private
+
+    private func descendantTextViews(in view: NSView) -> [NSTextView] {
+        var result: [NSTextView] = []
+        for subview in view.subviews {
+            if let textView = subview as? NSTextView {
+                result.append(textView)
+            } else {
+                result.append(contentsOf: descendantTextViews(in: subview))
+            }
+        }
+        return result
+    }
 
     private func makeResultUnavailable(
         _ state: String, controller: NSViewController, service: ReverseTranslationService
@@ -451,10 +628,16 @@ struct ReverseTranslationTests {
 /// Supplies completed or streaming results without invoking a provider.
 private final class ReverseTranslationService: QueryService {
     var streaming = false
+    var localAI = false
+    var customLink: String?
+
+    override var isLocalAIService: Bool { localAI }
 
     override func serviceType() -> ServiceType { .apple }
 
     override func name() -> String { "Reverse Translation" }
+
+    override func link() -> String? { customLink }
 
     override func isStream() -> Bool { streaming }
 }

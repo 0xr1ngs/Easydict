@@ -363,6 +363,24 @@ public class StreamService: QueryService {
         stringDefaultsKey(.apiKey)
     }
 
+    public override var isLocalAIService: Bool {
+        Self.isLocalEndpoint(endpoint)
+    }
+
+    /// Returns whether `endpoint` targets a loopback or local-network host (e.g. `127.0.0.1`, `localhost`, `::1`, `*.local`).
+    static func isLocalEndpoint(_ endpoint: String) -> Bool {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        return host == "localhost"
+            || host == "127.0.0.1"
+            || host.hasPrefix("127.")
+            || host == "::1"
+            || host == "0.0.0.0"
+            || host.hasSuffix(".local")
+    }
+
     var endpoint: String {
         let configuredEndpoint = Defaults[endpointKey]
         return configuredEndpoint.isEmpty ? defaultEndpoint : configuredEndpoint

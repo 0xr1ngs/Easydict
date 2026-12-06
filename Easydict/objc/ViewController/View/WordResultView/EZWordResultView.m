@@ -13,6 +13,7 @@
 #import "NSTextView+Height.h"
 #import "EZConst.h"
 #import "EZFixedQueryWindow.h"
+#import "EZBaseQueryViewController.h"
 #import "EZLayoutManager.h"
 #import "EZWindowManager.h"
 #import "EZOpenLinkButton.h"
@@ -113,6 +114,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 @property (nonatomic, strong) NSButton *replaceTextButton;
 
 @property (nonatomic, weak, nullable) EZTranslationResultLabel *streamingResultLabel;
+@property (nonatomic, weak, nullable) NSView *streamingTextClipView;
 @property (nonatomic, weak, nullable) EZAudioButton *audioButton;
 @property (nonatomic, weak, nullable) EZCopyButton *textCopyButton;
 @property (nonatomic, weak, nullable) EZOpenLinkButton *linkButton;
@@ -121,6 +123,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 @property (nonatomic, assign) BOOL canUpdateStreamingTextInPlace;
 @property (nonatomic, assign) BOOL renderedShowBigWord;
 @property (nonatomic, assign) BOOL renderedShowReplaceButton;
+@property (nonatomic, assign) BOOL renderedHasLinkButton;
 @property (nonatomic, assign) BOOL renderedHasAnkiButton;
 @property (nonatomic, assign) BOOL renderedHasMarkdownToggleButton;
 @property (nonatomic, assign) CGFloat renderedFixedHeightAboveResultLabel;
@@ -128,6 +131,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 @property (nonatomic, assign) CGFloat renderedTopInset;
 @property (nonatomic, assign) CGFloat renderedViewWidth;
 @property (nonatomic, assign) CGSize renderedResultLabelSize;
+@property (nonatomic, assign) CGFloat streamingHeightVelocity;
 
 @property (nonatomic, assign) CGFloat bottomViewHeight;
 
@@ -175,12 +179,77 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 }
 
 - (BOOL)isStreamingPresentationActive {
-    return self.streamingResultLabel.isStreamingPresentationActive;
+    return self.streamingResultLabel.isStreamingPresentationActive || self.hasPendingStreamingHeightTransition;
+}
+
+- (BOOL)hasPendingStreamingHeightTransition {
+    return self.canUpdateStreamingTextInPlace &&
+        fabs(_targetViewHeight - _viewHeight) >= EZLayoutGeometryTolerance_0_5;
+}
+
+- (BOOL)shouldSmoothStreamingHeightTransition {
+    NSWindow *window = self.window;
+    return self.canUpdateStreamingTextInPlace &&
+        self.streamingTextClipView != nil &&
+        window != nil &&
+        window.isVisible &&
+        !window.inLiveResize &&
+        !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion &&
+        self.streamingContentHeightDidChangeBlock != nil;
+}
+
+- (BOOL)stepStreamingHeightWithDeltaTime:(CFTimeInterval)deltaTime
+                              smoothTime:(CGFloat)smoothTime
+                                maxSpeed:(CGFloat)maxSpeed {
+    if (!self.hasPendingStreamingHeightTransition) {
+        self.streamingHeightVelocity = 0;
+        return NO;
+    }
+
+    CGFloat velocity = self.streamingHeightVelocity;
+    CGFloat nextHeight = [EZBaseQueryViewController smoothDampHeightFrom:_viewHeight
+                                                                      to:_targetViewHeight
+                                                                velocity:&velocity
+                                                              smoothTime:smoothTime
+                                                                maxSpeed:maxSpeed
+                                                               deltaTime:deltaTime];
+    if (fabs(_targetViewHeight - nextHeight) < EZLayoutGeometryTolerance_0_5) {
+        nextHeight = _targetViewHeight;
+        velocity = 0;
+    }
+
+    self.streamingHeightVelocity = velocity;
+    if (fabs(nextHeight - _viewHeight) < 0.01 && fabs(_targetViewHeight - nextHeight) >= EZLayoutGeometryTolerance_0_5) {
+        return NO;
+    }
+
+    _viewHeight = nextHeight;
+    return YES;
+}
+
+- (BOOL)snapStreamingHeightToTarget {
+    self.streamingHeightVelocity = 0;
+    if (!self.canUpdateStreamingTextInPlace) {
+        return NO;
+    }
+    if (fabs(_targetViewHeight - _viewHeight) < EZLayoutGeometryTolerance_0_5) {
+        _viewHeight = _targetViewHeight;
+        return NO;
+    }
+    _viewHeight = _targetViewHeight;
+    return YES;
 }
 
 - (void)finishStreamingPresentation {
     [self.streamingResultLabel stopStreamingPresentationWithFlush:YES];
     [self handleStreamingDisplayedTextDidChange];
+    if ([self snapStreamingHeightToTarget]) {
+        if (self.streamingContentHeightDidChangeBlock) {
+            self.streamingContentHeightDidChangeBlock(_viewHeight);
+        } else if (self.updateViewHeightBlock) {
+            self.updateViewHeightBlock(_viewHeight);
+        }
+    }
 }
 
 /// Only result text opts into paragraph-direction handling; window chrome is unchanged.
@@ -208,10 +277,13 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     self.fontSizeRatio = MyConfiguration.shared.fontSizeRatio;
     self.canUpdateStreamingTextInPlace = NO;
     self.streamingResultLabel = nil;
+    self.streamingTextClipView = nil;
     self.audioButton = nil;
     self.textCopyButton = nil;
     self.linkButton = nil;
     self.markdownToggleButton = nil;
+    self.streamingHeightVelocity = 0;
+    _targetViewHeight = 0;
 
     EZTranslateWordResult *wordResult = result.wordResult;
     WKWebView *webView = shouldRenderHTML ? result.webViewManager.webView : nil;
@@ -284,7 +356,6 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
             [bigWordLabel mas_makeConstraints:^(MASConstraintMaker *make) {
                 make.left.mas_equalTo(kHorizontalMargin_8);
                 CGFloat topOffset = 8;
-                height += (topOffset + bigWordLabel.height);
                 if (lastView) {
                     make.top.equalTo(lastView.mas_bottom).offset(topOffset);
                 } else {
@@ -293,6 +364,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
                 CGSize labelSize = [bigWordLabel oneLineSize];
                 make.size.mas_equalTo(labelSize).priorityHigh();
+                height += (topOffset + labelSize.height);
             }];
 
             bigWordLabel.mas_key = @"wordTextField";
@@ -336,7 +408,6 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
                 resultLabel.markdownEnabled = errorMessage.length == 0 && result.isMarkdownRenderingEnabled
                     && ([self.service isStream] || [EDMarkdownLabel containsMath:text]);
                 resultLabel.font = [NSFont systemFontOfSize:14 * self.fontSizeRatio];
-                [self addSubview:resultLabel];
 
                 // OpenAI result text has its own paragraph style.
                 if ([result.serviceTypeWithUniqueIdentifier isEqualToString:EZServiceTypeOpenAI]) {
@@ -346,46 +417,98 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
                 resultLabel.text = text;
                 resultLabel.delegate = self;
 
-                [resultLabel mas_remakeConstraints:^(MASConstraintMaker *make) {
-                    CGFloat rightOffset = kHorizontalMargin_8;
-                    make.right.equalTo(self).offset(-rightOffset);
-                    exceptedWidth += rightOffset;
+                BOOL useStreamingClipContainer = [self.service isStream] &&
+                    !EZResultNeedsDictionaryHTMLHeight(result) &&
+                    wordResult == nil &&
+                    result.promptURL.length == 0 &&
+                    errorMessage.length == 0 &&
+                    result.errorMessage.length == 0 &&
+                    !result.isCombinedOCRFailure;
 
+                if (useStreamingClipContainer) {
+                    NSView *clipView = [[NSView alloc] init];
+                    clipView.wantsLayer = YES;
+                    clipView.layer.masksToBounds = YES;
+                    if (@available(macOS 14.0, *)) {
+                        clipView.clipsToBounds = YES;
+                    }
+                    [self addSubview:clipView];
+                    [clipView addSubview:resultLabel];
+                    self.streamingTextClipView = clipView;
+
+                    CGFloat rightOffset = kHorizontalMargin_8;
+                    CGFloat leftPadding = kHorizontalMargin_8;
+                    exceptedWidth += rightOffset + leftPadding;
                     CGFloat topOffset = explainTextFieldTopOffset + result.translateResultsTopInset;
 
-                    if (!explainLabel) {
-                        if (lastView) {
-                            make.top.equalTo(lastView.mas_bottom).offset(topOffset);
-                        } else {
-                            make.top.equalTo(self).offset(topOffset);
-                        }
-
-                        CGFloat leftPadding = kHorizontalMargin_8;
-                        exceptedWidth += leftPadding;
-                        make.left.equalTo(self).offset(leftPadding);
-                    }
-
                     CGSize labelSize = [self labelSize:resultLabel exceptedWidth:exceptedWidth];
-                    make.size.mas_equalTo(labelSize).priorityHigh();
-
-                    if (explainLabel) {
+                    [clipView mas_makeConstraints:^(MASConstraintMaker *make) {
+                        make.left.equalTo(self).offset(leftPadding);
+                        make.right.equalTo(self).offset(-rightOffset);
                         if (lastView) {
                             make.top.equalTo(lastView.mas_bottom).offset(topOffset);
                         } else {
                             make.top.equalTo(self).offset(topOffset);
                         }
-                        make.left.equalTo(explainLabel.mas_right);
-                    }
+                    }];
+                    [resultLabel mas_remakeConstraints:^(MASConstraintMaker *make) {
+                        make.top.left.right.equalTo(clipView);
+                        make.height.mas_equalTo(labelSize.height).priorityHigh();
+                    }];
 
                     fixedHeightAboveResultLabel = height + topOffset;
                     resultLabelExceptedWidth = exceptedWidth;
                     initialResultLabelSize = labelSize;
                     height += (topOffset + labelSize.height);
-                    //                MMLogInfo(@"height = %1.f", height);
-                }];
-                resultLabel.mas_key = @"resultLabel_normalResults";
-                createdStreamingLabel = resultLabel;
-                lastView = resultLabel;
+
+                    clipView.mas_key = @"streamingTextClipView";
+                    resultLabel.mas_key = @"resultLabel_normalResults";
+                    createdStreamingLabel = resultLabel;
+                    lastView = clipView;
+                } else {
+                    [self addSubview:resultLabel];
+
+                    [resultLabel mas_remakeConstraints:^(MASConstraintMaker *make) {
+                        CGFloat rightOffset = kHorizontalMargin_8;
+                        make.right.equalTo(self).offset(-rightOffset);
+                        exceptedWidth += rightOffset;
+
+                        CGFloat topOffset = explainTextFieldTopOffset + result.translateResultsTopInset;
+
+                        if (!explainLabel) {
+                            if (lastView) {
+                                make.top.equalTo(lastView.mas_bottom).offset(topOffset);
+                            } else {
+                                make.top.equalTo(self).offset(topOffset);
+                            }
+
+                            CGFloat leftPadding = kHorizontalMargin_8;
+                            exceptedWidth += leftPadding;
+                            make.left.equalTo(self).offset(leftPadding);
+                        }
+
+                        CGSize labelSize = [self labelSize:resultLabel exceptedWidth:exceptedWidth];
+                        make.size.mas_equalTo(labelSize).priorityHigh();
+
+                        if (explainLabel) {
+                            if (lastView) {
+                                make.top.equalTo(lastView.mas_bottom).offset(topOffset);
+                            } else {
+                                make.top.equalTo(self).offset(topOffset);
+                            }
+                            make.left.equalTo(explainLabel.mas_right);
+                        }
+
+                        fixedHeightAboveResultLabel = height + topOffset;
+                        resultLabelExceptedWidth = exceptedWidth;
+                        initialResultLabelSize = labelSize;
+                        height += (topOffset + labelSize.height);
+                        //                MMLogInfo(@"height = %1.f", height);
+                    }];
+                    resultLabel.mas_key = @"resultLabel_normalResults";
+                    createdStreamingLabel = resultLabel;
+                    lastView = resultLabel;
+                }
             }
 
             if (result.promptURL.length) {
@@ -975,7 +1098,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     EZTranslationResultLabel *resultLabel = self.streamingResultLabel;
     if (!self.canUpdateStreamingTextInPlace ||
         !resultLabel ||
-        resultLabel.superview != self ||
+        ![resultLabel isDescendantOf:self] ||
         self.width <= self.renderedResultLabelExceptedWidth) {
         return;
     }
@@ -989,11 +1112,24 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
     self.renderedViewWidth = self.width;
     self.renderedResultLabelSize = labelSize;
-    [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
-        make.size.mas_equalTo(labelSize).priorityHigh();
-    }];
+    if (self.streamingTextClipView && resultLabel.superview == self.streamingTextClipView) {
+        [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
+            make.height.mas_equalTo(labelSize.height).priorityHigh();
+        }];
+    } else {
+        [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
+            make.size.mas_equalTo(labelSize).priorityHigh();
+        }];
+    }
 
-    _viewHeight = self.renderedFixedHeightAboveResultLabel + labelSize.height + self.bottomViewHeight;
+    _targetViewHeight = self.renderedFixedHeightAboveResultLabel + labelSize.height + self.bottomViewHeight;
+    if ([self shouldSmoothStreamingHeightTransition]) {
+        self.streamingContentHeightDidChangeBlock(_viewHeight);
+        return;
+    }
+
+    _viewHeight = _targetViewHeight;
+    self.streamingHeightVelocity = 0;
     if (self.streamingContentHeightDidChangeBlock) {
         self.streamingContentHeightDidChangeBlock(_viewHeight);
     } else if (self.updateViewHeightBlock) {
@@ -1005,7 +1141,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     if (!self.canUpdateStreamingTextInPlace ||
         self.result != result ||
         !self.streamingResultLabel ||
-        self.streamingResultLabel.superview != self) {
+        ![self.streamingResultLabel isDescendantOf:self]) {
         return NO;
     }
 
@@ -1034,12 +1170,15 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     }
 
     BOOL hasTranslatedText = result.translatedText.length > 0;
+    NSString *wordLink = [self.service wordLink:result.queryModel];
+    BOOL shouldShowLinkButton = !(self.service.isLocalAIService && wordLink.length == 0);
     BOOL shouldShowAnkiButton = MyConfiguration.shared.enableAnkiConnect &&
         EZResultHasAnkiContent(result) &&
         (result.wordResult || EZResultNeedsDictionaryHTMLHeight(result));
     BOOL shouldShowMarkdownToggle = [self.service isStream] ||
         (hasTranslatedText && !result.errorMessage.length && [EDMarkdownLabel containsMath:result.translatedText]);
-    if (shouldShowAnkiButton != self.renderedHasAnkiButton ||
+    if (shouldShowLinkButton != self.renderedHasLinkButton ||
+        shouldShowAnkiButton != self.renderedHasAnkiButton ||
         shouldShowMarkdownToggle != self.renderedHasMarkdownToggleButton) {
         return NO;
     }
@@ -1060,20 +1199,30 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         if (fabs(labelSize.width - self.renderedResultLabelSize.width) >= EZLayoutGeometryTolerance_0_5 ||
             fabs(labelSize.height - self.renderedResultLabelSize.height) >= EZLayoutGeometryTolerance_0_5) {
             self.renderedResultLabelSize = labelSize;
-            [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
-                make.size.mas_equalTo(labelSize).priorityHigh();
-            }];
+            if (self.streamingTextClipView && resultLabel.superview == self.streamingTextClipView) {
+                [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
+                    make.height.mas_equalTo(labelSize.height).priorityHigh();
+                }];
+            } else {
+                [resultLabel mas_updateConstraints:^(MASConstraintMaker *make) {
+                    make.size.mas_equalTo(labelSize).priorityHigh();
+                }];
+            }
         }
     }
 
     self.audioButton.enabled = hasTranslatedText;
     self.textCopyButton.enabled = hasTranslatedText || result.htmlString.length > 0;
-    self.linkButton.link = [self.service wordLink:result.queryModel];
+    self.linkButton.link = wordLink;
     self.replaceTextButton.enabled = hasTranslatedText;
     self.markdownToggleButton.enabled = hasTranslatedText;
     self.markdownToggleButton.markdownEnabled = result.isMarkdownRenderingEnabled;
 
-    _viewHeight = self.renderedFixedHeightAboveResultLabel + labelSize.height + self.bottomViewHeight;
+    _targetViewHeight = self.renderedFixedHeightAboveResultLabel + labelSize.height + self.bottomViewHeight;
+    if (widthChanged || ![self shouldSmoothStreamingHeightTransition]) {
+        _viewHeight = _targetViewHeight;
+        self.streamingHeightVelocity = 0;
+    }
     return YES;
 }
 
@@ -1157,8 +1306,11 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     CGFloat audioButtonTopOffset = 6;
     CGFloat buttonPadding = EZAudioButtonRightPadding_1;
 
+    BOOL useBottomAnchoredToolbar = (self.streamingTextClipView != nil && lastView == self.streamingTextClipView);
     [audioButton mas_makeConstraints:^(MASConstraintMaker *make) {
-        if (lastView) {
+        if (useBottomAnchoredToolbar) {
+            make.bottom.equalTo(self).offset(-EZAudioButtonBottomMargin_4);
+        } else if (lastView) {
             make.top.equalTo(lastView.mas_bottom).offset(audioButtonTopOffset);
         } else {
             make.top.equalTo(self).offset(audioButtonTopOffset);
@@ -1167,12 +1319,18 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         make.left.offset(audioButtonLeftOffset);
         make.width.height.mas_equalTo(EZAudioButtonWidthHeight_24);
     }];
+    if (useBottomAnchoredToolbar) {
+        [self.streamingTextClipView mas_makeConstraints:^(MASConstraintMaker *make) {
+            make.bottom.equalTo(audioButton.mas_top).offset(-audioButtonTopOffset);
+        }];
+    }
     lastView = audioButton;
 
     self.bottomViewHeight = audioButtonTopOffset + EZAudioButtonWidthHeight_24 + EZAudioButtonBottomMargin_4;
 
     height += self.bottomViewHeight;
     _viewHeight = height;
+    _targetViewHeight = height;
     //    MMLogInfo(@"word result view height: %.1f", height);
 
 
@@ -1181,32 +1339,43 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         make.width.height.bottom.equalTo(audioButton);
     }];
 
-    EZOpenLinkButton *linkButton = [[EZOpenLinkButton alloc] init];
-    [self addSubview:linkButton];
-    self.linkButton = linkButton;
+    NSString *wordLink = [self.service wordLink:result.queryModel];
+    BOOL shouldShowLinkButton = !(self.service.isLocalAIService && wordLink.length == 0);
+    self.renderedHasLinkButton = shouldShowLinkButton;
 
-    NSImage *linkImage = [NSImage ez_imageWithSymbolName:@"link"];
-    linkButton.image = linkImage;
+    NSView *rightmostButton = textCopyButton;
+    EZOpenLinkButton *linkButton = nil;
+    if (shouldShowLinkButton) {
+        linkButton = [[EZOpenLinkButton alloc] init];
+        [self addSubview:linkButton];
+        self.linkButton = linkButton;
 
-    NSString *toolTip = NSLocalizedString(@"open_web_link", nil);
-    if (result.serviceTypeWithUniqueIdentifier == EZServiceTypeAppleDictionary) {
-        toolTip = NSLocalizedString(@"open_in_apple_dictionary", nil);
+        NSImage *linkImage = [NSImage ez_imageWithSymbolName:@"link"];
+        linkButton.image = linkImage;
+
+        NSString *toolTip = NSLocalizedString(@"open_web_link", nil);
+        if (result.serviceTypeWithUniqueIdentifier == EZServiceTypeAppleDictionary) {
+            toolTip = NSLocalizedString(@"open_in_apple_dictionary", nil);
+        }
+        linkButton.toolTip = toolTip;
+
+        linkButton.link = wordLink;
+
+        [linkButton executeLight:^(NSButton *linkButton) {
+            linkButton.image = [linkButton.image imageWithTintColor:[NSColor ez_imageTintLightColor]];
+        } dark:^(NSButton *linkButton) {
+            linkButton.image = [linkButton.image imageWithTintColor:[NSColor ez_imageTintDarkColor]];
+        }];
+        linkButton.mas_key = @"result_linkButton";
+
+        [linkButton mas_makeConstraints:^(MASConstraintMaker *make) {
+            make.left.equalTo(rightmostButton.mas_right).offset(buttonPadding);
+            make.width.height.bottom.equalTo(audioButton);
+        }];
+        rightmostButton = linkButton;
+    } else {
+        self.linkButton = nil;
     }
-    linkButton.toolTip = toolTip;
-
-    linkButton.link = [self.service wordLink:result.queryModel];
-
-    [linkButton executeLight:^(NSButton *linkButton) {
-        linkButton.image = [linkButton.image imageWithTintColor:[NSColor ez_imageTintLightColor]];
-    } dark:^(NSButton *linkButton) {
-        linkButton.image = [linkButton.image imageWithTintColor:[NSColor ez_imageTintDarkColor]];
-    }];
-    linkButton.mas_key = @"result_linkButton";
-
-    [linkButton mas_makeConstraints:^(MASConstraintMaker *make) {
-        make.left.equalTo(textCopyButton.mas_right).offset(buttonPadding);
-        make.width.height.bottom.equalTo(audioButton);
-    }];
 
     EZReplaceTextButton *replaceTextButton = [[EZReplaceTextButton alloc] init];
     [self addSubview:replaceTextButton];
@@ -1225,11 +1394,13 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     replaceTextButton.mas_key = @"replaceTextButton";
 
     [replaceTextButton mas_makeConstraints:^(MASConstraintMaker *make) {
-        make.left.equalTo(linkButton.mas_right).offset(buttonPadding);
+        make.left.equalTo(rightmostButton.mas_right).offset(buttonPadding);
         make.width.height.bottom.equalTo(audioButton);
     }];
 
-    NSView *rightmostButton = result.showReplaceButton ? (NSView *)replaceTextButton : (NSView *)linkButton;
+    if (result.showReplaceButton) {
+        rightmostButton = replaceTextButton;
+    }
     self.renderedShowReplaceButton = result.showReplaceButton;
 
     BOOL shouldShowAnkiButton = MyConfiguration.shared.enableAnkiConnect &&
@@ -1315,9 +1486,11 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
                 make.height.mas_equalTo(webViewHeight);
             }];
             _viewHeight = viewHeight;
+            _targetViewHeight = viewHeight;
             [self fetchDictionaryHTMLTextIfNeeded];
         } else if (hasHTML) {
             _viewHeight = 0;
+            _targetViewHeight = 0;
         }
     }
 }
@@ -1570,6 +1743,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     CGFloat previousViewHeight = self.result.webViewManager.wordResultViewHeight;
     self.result.webViewManager.wordResultViewHeight = viewHeight;
     _viewHeight = viewHeight;
+    _targetViewHeight = viewHeight;
 
     if (previousViewHeight > 0 &&
         fabs(viewHeight - previousViewHeight) < EZLayoutGeometryTolerance_0_5) {

@@ -370,7 +370,34 @@
 #pragma mark - Public Methods
 
 - (BOOL)isStreamingPresentationActive {
-    return self.wordResultView.isStreamingPresentationActive;
+    return self.wordResultView.isStreamingPresentationActive || self.hasPendingStreamingHeightTransition;
+}
+
+- (BOOL)hasPendingStreamingHeightTransition {
+    return self.result.isShowing && self.wordResultView.hasPendingStreamingHeightTransition;
+}
+
+- (BOOL)stepStreamingHeightWithDeltaTime:(CFTimeInterval)deltaTime
+                              smoothTime:(CGFloat)smoothTime
+                                maxSpeed:(CGFloat)maxSpeed {
+    if (!self.result.isShowing) {
+        return NO;
+    }
+    if (![self.wordResultView stepStreamingHeightWithDeltaTime:deltaTime
+                                                    smoothTime:smoothTime
+                                                      maxSpeed:maxSpeed]) {
+        return NO;
+    }
+    [self updateWordResultViewHeight:self.wordResultView.viewHeight];
+    return YES;
+}
+
+- (BOOL)snapStreamingHeightToTarget {
+    if (![self.wordResultView snapStreamingHeightToTarget]) {
+        return NO;
+    }
+    [self updateWordResultViewHeight:self.wordResultView.viewHeight];
+    return YES;
 }
 
 - (void)updateLoadingAnimation {

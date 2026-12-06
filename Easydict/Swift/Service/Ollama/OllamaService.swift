@@ -40,6 +40,10 @@ class OllamaService: BaseOpenAIService {
         .ollama
     }
 
+    public override var isLocalAIService: Bool {
+        true
+    }
+
     // MARK: Internal
 
     override var defaultEndpoint: String {

@@ -1362,11 +1362,12 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             [self.tableView reloadDataForRowIndexes:rowIndexes columnIndexes:[NSIndexSet indexSetWithIndex:0]];
         }
 
-        if ([self shouldUseSmoothWindowHeightTransition]) {
+        BOOL hasPendingCellHeight = [self hasPendingStreamingCellHeightTransitions];
+        if (hasPendingCellHeight || [self shouldUseSmoothWindowHeightTransition]) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             BOOL rowHeightsChanged = [self updateRowHeightsWithoutAnimation:rowIndexes];
-            if (reloadData || rowHeightsChanged || self.needsWindowHeightUpdate) {
+            if (hasPendingCellHeight || reloadData || rowHeightsChanged || self.needsWindowHeightUpdate) {
                 [self updateStreamingWindowHeightSmoothly];
             }
             [CATransaction commit];
@@ -1889,11 +1890,12 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     if (!rowIndexes.count) {
         return;
     }
-    if ([self shouldUseSmoothWindowHeightTransition]) {
+    BOOL hasPendingCellHeight = [self hasPendingStreamingCellHeightTransitions];
+    if (hasPendingCellHeight || [self shouldUseSmoothWindowHeightTransition]) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         BOOL rowHeightsChanged = [self updateRowHeightsWithoutAnimation:rowIndexes];
-        if (rowHeightsChanged || self.needsWindowHeightUpdate) {
+        if (hasPendingCellHeight || rowHeightsChanged || self.needsWindowHeightUpdate) {
             [self updateStreamingWindowHeightSmoothly];
         }
         [CATransaction commit];
@@ -2091,6 +2093,35 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     return NO;
 }
 
+- (BOOL)hasPendingStreamingCellHeightTransitions {
+    for (EZQueryService *service in self.services) {
+        EZQueryResult *result = service.result;
+        if (!result.isShowing) {
+            continue;
+        }
+        EZResultView *resultView = [self resultCellOfResult:result];
+        if (resultView.hasPendingStreamingHeightTransition) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)snapAllStreamingCellHeightsToTarget {
+    BOOL didSnapAny = NO;
+    for (EZQueryService *service in self.services) {
+        EZQueryResult *result = service.result;
+        if (!result) {
+            continue;
+        }
+        EZResultView *resultView = [self resultCellOfResult:result];
+        if ([resultView snapStreamingHeightToTarget]) {
+            didSnapAny = YES;
+        }
+    }
+    return didSnapAny;
+}
+
 - (BOOL)hasActiveStreamingWindowHeightSmoother {
     return self.streamingWindowHeightDisplayLink != nil || self.streamingWindowHeightTimer != nil;
 }
@@ -2098,6 +2129,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 - (BOOL)shouldUseSmoothWindowHeightTransition {
     return [self hasActiveStreamingLayout] ||
         [self hasActiveStreamingPresentation] ||
+        [self hasPendingStreamingCellHeightTransitions] ||
         [self hasActiveStreamingWindowHeightSmoother];
 }
 
@@ -2260,7 +2292,8 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     self.streamingTargetWindowHeight = targetHeight;
     self.hasStreamingTargetWindowHeight = YES;
 
-    if (ez_frame_equal_with_tolerance(window.frame, safeFrame, EZLayoutGeometryTolerance_0_5)) {
+    BOOL hasPendingCellHeight = [self hasPendingStreamingCellHeightTransitions];
+    if (!hasPendingCellHeight && ez_frame_equal_with_tolerance(window.frame, safeFrame, EZLayoutGeometryTolerance_0_5)) {
         [self stopStreamingWindowHeightSmoother];
         [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
         return;
@@ -2315,6 +2348,9 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 - (void)stepStreamingWindowHeight {
     NSWindow *window = self.baseQueryWindow ?: self.view.window;
     if (!window || !window.isVisible || window.inLiveResize || !self.hasStreamingTargetWindowHeight) {
+        if ([self snapAllStreamingCellHeightsToTarget]) {
+            [self updateTableViewHeight];
+        }
         [self stopStreamingWindowHeightSmoother];
         return;
     }
@@ -2325,37 +2361,58 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
     CFTimeInterval rawDelta = last > 0 ? (now - last) : (1.0 / 60.0);
     CFTimeInterval dt = MIN(MAX(rawDelta, 1.0 / 240.0), 1.0 / 20.0);
 
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    // Advance streaming card heights first so card bottom toolbars, table row heights,
+    // and the outer window frame move in lockstep on the exact same display-link tick.
+    BOOL anyCellHeightStepped = NO;
+    BOOL anyPendingCellHeight = NO;
+    for (EZQueryService *service in self.services) {
+        EZQueryResult *result = service.result;
+        if (!result.isShowing) {
+            continue;
+        }
+        EZResultView *resultView = [self resultCellOfResult:result];
+        if (!resultView) {
+            continue;
+        }
+        if ([resultView stepStreamingHeightWithDeltaTime:dt
+                                              smoothTime:EZStreamingWindowHeightSmoothTime
+                                                maxSpeed:EZStreamingWindowHeightMaxSpeed]) {
+            anyCellHeightStepped = YES;
+        }
+        if (resultView.hasPendingStreamingHeightTransition) {
+            anyPendingCellHeight = YES;
+        }
+    }
+
     CGRect safeTargetFrame = [self targetSafeWindowFrameForWindow:window performLayout:NO tableViewHeight:NULL];
     CGFloat targetHeight = CGRectGetHeight(safeTargetFrame);
     self.streamingTargetWindowHeight = targetHeight;
 
     CGFloat currentHeight = window.height;
     CGFloat delta = targetHeight - currentHeight;
-    if (fabs(delta) < EZLayoutGeometryTolerance_0_5) {
-        self.streamingWindowHeightVelocity = 0;
-        [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
-        self.lastLayoutWidth = self.scrollView.contentSize.width;
-        self.isUpdatingWindowFrameInternally = YES;
-        [window setFrame:safeTargetFrame display:NO];
-        self.isUpdatingWindowFrameInternally = NO;
-        [self updateTableViewHeight];
-        [self stopStreamingWindowHeightSmoother];
-        if (self.resizeWindowBlock) {
-            self.resizeWindowBlock();
-        }
-        return;
-    }
+    CGFloat maxLockstepStep = EZStreamingWindowHeightMaxSpeed * dt + 1.0;
+    CGFloat nextHeight = targetHeight;
 
-    CGFloat velocity = self.streamingWindowHeightVelocity;
-    CGFloat nextHeight = [EZBaseQueryViewController smoothDampHeightFrom:currentHeight
-                                                                      to:targetHeight
-                                                                velocity:&velocity
-                                                              smoothTime:EZStreamingWindowHeightSmoothTime
-                                                                maxSpeed:EZStreamingWindowHeightMaxSpeed
-                                                               deltaTime:dt];
-    self.streamingWindowHeightVelocity = velocity;
-    if (fabs(targetHeight - nextHeight) < EZLayoutGeometryTolerance_0_5) {
+    if (anyCellHeightStepped && fabs(delta) <= maxLockstepStep) {
         nextHeight = targetHeight;
+        self.streamingWindowHeightVelocity = delta / dt;
+    } else if (fabs(delta) >= EZLayoutGeometryTolerance_0_5) {
+        CGFloat velocity = self.streamingWindowHeightVelocity;
+        nextHeight = [EZBaseQueryViewController smoothDampHeightFrom:currentHeight
+                                                                  to:targetHeight
+                                                            velocity:&velocity
+                                                          smoothTime:EZStreamingWindowHeightSmoothTime
+                                                            maxSpeed:EZStreamingWindowHeightMaxSpeed
+                                                           deltaTime:dt];
+        self.streamingWindowHeightVelocity = velocity;
+        if (fabs(targetHeight - nextHeight) < EZLayoutGeometryTolerance_0_5) {
+            nextHeight = targetHeight;
+            self.streamingWindowHeightVelocity = 0;
+        }
+    } else {
         self.streamingWindowHeightVelocity = 0;
     }
 
@@ -2366,29 +2423,37 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
                                                                              maxWindowHeight:maxWindowSize.height
                                                                           screenVisibleFrame:currentScreen.visibleFrame];
     CGFloat safeNextHeight = CGRectGetHeight(safeNextFrame);
+    BOOL didUpdateWindowFrame = !ez_frame_equal_with_tolerance(window.frame, safeNextFrame, 0.01);
 
-    [self limitHeightOfWindow:window
-                         from:MIN(currentHeight, MIN(safeNextHeight, targetHeight))
-                           to:MAX(currentHeight, MAX(safeNextHeight, targetHeight))];
+    if (didUpdateWindowFrame) {
+        [self limitHeightOfWindow:window
+                             from:MIN(currentHeight, MIN(safeNextHeight, targetHeight))
+                               to:MAX(currentHeight, MAX(safeNextHeight, targetHeight))];
 
-    self.lastLayoutWidth = self.scrollView.contentSize.width;
-    self.isUpdatingWindowFrameInternally = YES;
-    [window setFrame:safeNextFrame display:NO];
-    self.isUpdatingWindowFrameInternally = NO;
-    [self updateTableViewHeight];
+        self.lastLayoutWidth = self.scrollView.contentSize.width;
+        self.isUpdatingWindowFrameInternally = YES;
+        [window setFrame:safeNextFrame display:NO];
+        self.isUpdatingWindowFrameInternally = NO;
+        [self updateTableViewHeight];
+    }
 
-    if (fabs(targetHeight - safeNextHeight) < EZLayoutGeometryTolerance_0_5) {
+    BOOL windowSettled = fabs(targetHeight - safeNextHeight) < EZLayoutGeometryTolerance_0_5;
+    if (!anyPendingCellHeight && windowSettled) {
+        self.streamingWindowHeightVelocity = 0;
         [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
         [self stopStreamingWindowHeightSmoother];
     }
 
-    if (self.resizeWindowBlock) {
+    [CATransaction commit];
+
+    if (didUpdateWindowFrame && self.resizeWindowBlock) {
         self.resizeWindowBlock();
     }
 }
 
 - (void)applyWindowHeightAnimated:(BOOL)allowsAnimation {
     [self stopStreamingWindowHeightSmoother];
+    [self snapAllStreamingCellHeightsToTarget];
     self.needsWindowHeightUpdate = NO;
     NSWindow *window = self.baseQueryWindow ?: self.view.window;
     if (!window) {

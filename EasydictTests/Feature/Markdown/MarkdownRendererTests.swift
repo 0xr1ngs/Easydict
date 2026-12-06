@@ -616,6 +616,14 @@ struct MarkdownRendererTests {
         label.stopStreamingPresentation(flush: true)
     }
 
+    @MainActor
+    @Test("Markdown toggle badge image uses a crisp 17x12 template vector icon")
+    func markdownToggleBadgeImageProperties() {
+        let image = MarkdownToggleButton.makeMarkdownBadgeImage()
+        #expect(image.size == NSSize(width: 17, height: 12))
+        #expect(image.isTemplate)
+    }
+
     // MARK: Private
 
     private let baseSize: CGFloat = 14
