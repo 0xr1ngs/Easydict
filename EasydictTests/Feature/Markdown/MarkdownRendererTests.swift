@@ -425,28 +425,36 @@ struct MarkdownRendererTests {
         }
     }
 
-    @Test("Streaming pacer advances smoothly on 120Hz frames and honors Markdown boundaries")
+    @Test("Streaming pacer buffers smoothly with soft start on 120Hz frames and honors Markdown boundaries")
     func streamingTextPacerProgression() {
         var pacer = StreamingTextPacer()
         _ = pacer.updateTarget("**Hello**, world! Streaming softly.", isStreamFinished: false)
         #expect(!pacer.isCaughtUp)
 
-        let firstCommit = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        // Soft start buffers the first 120Hz tick instead of dumping characters immediately,
+        // then honors the opening Markdown delimiter pair on first reveal.
+        let immediateTick = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        #expect(!immediateTick)
+        var firstCommit = false
+        for _ in 0 ..< 12 where !firstCommit {
+            firstCommit = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
+        }
         #expect(firstCommit)
         #expect(pacer.displayedText.hasPrefix("**"))
 
-        // Small trickle after catch-up accumulates sub-character carry smoothly at 120Hz.
+        // Sustained 120Hz ticks drain the buffered sentence smoothly.
         for _ in 0 ..< 120 {
             _ = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
         }
         #expect(pacer.displayedText == "**Hello**, world! Streaming softly.")
         #expect(pacer.isCaughtUp)
 
+        // Small trickle after catch-up accumulates sub-character carry smoothly at 120Hz.
         _ = pacer.updateTarget("**Hello**, world! Streaming softly.!", isStreamFinished: false)
         let earlyTick = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
         #expect(!earlyTick)
         var revealedAfterCarry = false
-        for _ in 0 ..< 8 where !revealedAfterCarry {
+        for _ in 0 ..< 10 where !revealedAfterCarry {
             revealedAfterCarry = pacer.advance(deltaTime: 1.0 / 120.0, markdownAware: true)
         }
         #expect(revealedAfterCarry)
@@ -457,37 +465,84 @@ struct MarkdownRendererTests {
         #expect(didSnap)
         #expect(pacer.displayedText == "Hello, world! Streaming softly!")
         #expect(pacer.isCaughtUp)
+
+        // A mid-stream snap after high-backlog pacing resets velocity so follow-up text soft-starts.
+        var snapPacer = StreamingTextPacer()
+        _ = snapPacer.updateTarget(String(repeating: "a", count: 80), isStreamFinished: false)
+        for _ in 0 ..< 15 {
+            _ = snapPacer.advance(deltaTime: 1.0 / 60.0, markdownAware: false)
+        }
+        let didMidStreamSnap = snapPacer.updateTarget("Reset text", isStreamFinished: false)
+        #expect(didMidStreamSnap)
+        _ = snapPacer.updateTarget("Reset text plus fresh streaming tail", isStreamFinished: false)
+        let firstTickAfterSnap = snapPacer.advance(deltaTime: 1.0 / 120.0, markdownAware: false)
+        #expect(!firstTickAfterSnap)
     }
 
-    @Test("Streaming fade tracker forms a monotonic horizontal gradient wave without mid-fade jumps")
+    @Test("Streaming fade tracker runs a soft time-driven smoothstep wave without premature opacity jumps")
     func streamingFadeTrackerLifecycle() {
         var tracker = StreamingFadeTracker()
-        tracker.recordReveal(range: NSRange(location: 0, length: 6), at: 10.0)
-        tracker.recordReveal(range: NSRange(location: 6, length: 4), at: 10.016, frameDuration: 1.0 / 60.0)
+        tracker.recordReveal(range: NSRange(location: 0, length: 6), at: 10.0, staggerDuration: 1.0 / 60.0)
+        tracker.recordReveal(range: NSRange(location: 6, length: 4), at: 10.016, staggerDuration: 1.0 / 60.0)
 
-        let early = tracker.evaluate(at: 10.016, maxLength: 10)
-        #expect(early.completed.map(\.location) == [0, 1, 2, 3])
-        #expect(early.active.count == 6)
-        #expect(early.active.first?.range == NSRange(location: 4, length: 1))
-        #expect(early.active.last?.range == NSRange(location: 9, length: 1))
-        #expect((early.active.first?.alpha ?? 0) > 0.85)
-        #expect((early.active.last?.alpha ?? 1) < 0.15)
-        for index in 1 ..< early.active.count {
-            #expect(early.active[index - 1].alpha >= early.active[index].alpha)
+        // Characters start softly near 0% and remain in time-driven fade past 6 trailing units.
+        let birth = tracker.evaluate(at: 10.016, maxLength: 10)
+        #expect(birth.completed.isEmpty)
+        #expect(birth.active.count == 10)
+        #expect(birth.active.first?.range == NSRange(location: 0, length: 1))
+        #expect(birth.active.last?.range == NSRange(location: 9, length: 1))
+        #expect((birth.active.first?.alpha ?? 1) < 0.05)
+        #expect((birth.active.last?.alpha ?? 1) == 0.0)
+        for index in 1 ..< birth.active.count {
+            #expect(birth.active[index - 1].alpha >= birth.active[index].alpha)
         }
 
-        let mid = tracker.evaluate(at: 10.09, maxLength: 10)
-        #expect(mid.completed.isEmpty)
-        #expect((mid.active.last?.alpha ?? 0) > (early.active.last?.alpha ?? 1))
-        #expect((mid.active.last?.alpha ?? 1) < 1.0)
+        // Smoothstep cushion keeps alpha gentle at 50ms and near 50% around the 150ms midpoint.
+        let early = tracker.evaluate(at: 10.05, maxLength: 10)
+        #expect(early.completed.isEmpty)
+        #expect((early.active.first?.alpha ?? 1) < 0.15)
+        #expect((early.active.last?.alpha ?? 1) < 0.05)
 
-        let done = tracker.evaluate(at: 10.22, maxLength: 10)
+        let mid = tracker.evaluate(at: 10.16, maxLength: 10)
+        #expect(mid.completed.isEmpty)
+        #expect((mid.active.first?.alpha ?? 0) > 0.45)
+        #expect((mid.active.first?.alpha ?? 1) < 0.65)
+        #expect((mid.active.last?.alpha ?? 0) > (early.active.last?.alpha ?? 1))
+        for index in 1 ..< mid.active.count {
+            #expect(mid.active[index - 1].alpha >= mid.active[index].alpha)
+        }
+
+        let done = tracker.evaluate(at: 10.35, maxLength: 10)
         #expect(done.active.isEmpty)
-        #expect(done.completed.count == 6)
+        #expect(done.completed.count == 10)
         #expect(!tracker.hasActiveSegments)
 
-        // Non-BMP emoji / surrogate pairs must stay intact across fades and window splits.
-        let emojiExactBoundary = "a😀bcde" as NSString
+        // Follow-up reveal during an initial staggered wave preserves monotonic fade order.
+        var initialWaveTracker = StreamingFadeTracker()
+        initialWaveTracker.recordReveal(range: NSRange(location: 0, length: 6), at: 15.0, staggerDuration: 0.06)
+        initialWaveTracker.recordReveal(range: NSRange(location: 6, length: 1), at: 15.03, staggerDuration: 1.0 / 60.0)
+        let waveEval = initialWaveTracker.evaluate(at: 15.15, maxLength: 7)
+        #expect(waveEval.active.count == 7)
+        for index in 1 ..< waveEval.active.count {
+            #expect(waveEval.active[index - 1].alpha >= waveEval.active[index].alpha)
+        }
+
+        // Fast >64-unit reveals ramp smoothly toward 1.0 near the oldest safety-window edge.
+        var fastTracker = StreamingFadeTracker()
+        fastTracker.recordReveal(range: NSRange(location: 0, length: 40), at: 18.0, staggerDuration: 1.0 / 60.0)
+        fastTracker.recordReveal(range: NSRange(location: 40, length: 30), at: 18.03, staggerDuration: 1.0 / 60.0)
+        let fastEval = fastTracker.evaluate(at: 18.04, maxLength: 70)
+        #expect(fastEval.completed.count == 6)
+        #expect(fastEval.active.count == 64)
+        #expect((fastEval.active.first?.alpha ?? 0) > 0.95)
+        #expect((fastEval.active.last?.alpha ?? 1) < 0.05)
+        for index in 1 ..< fastEval.active.count {
+            #expect(fastEval.active[index - 1].alpha >= fastEval.active[index].alpha)
+        }
+
+        // Non-BMP emoji / surrogate pairs must stay intact across fades and safety-window splits.
+        let trailing62 = String(repeating: "b", count: 62)
+        let emojiExactBoundary = ("a😀" + trailing62) as NSString
         var exactTracker = StreamingFadeTracker()
         exactTracker.recordReveal(
             range: NSRange(location: 0, length: emojiExactBoundary.length),
@@ -498,8 +553,9 @@ struct MarkdownRendererTests {
         #expect(exactEval.completed.isEmpty)
         #expect(exactEval.active.first?.range == NSRange(location: 1, length: 2))
 
-        // When a raw `maxLength - 6` boundary would bisect `😀` at UTF-16 offset 2, stay whole.
-        let emojiMidBoundary = "a😀bcdef" as NSString
+        // When a raw `maxLength - 64` boundary would bisect `😀` at UTF-16 offset 2, stay whole.
+        let trailing63 = String(repeating: "b", count: 63)
+        let emojiMidBoundary = ("a😀" + trailing63) as NSString
         var midTracker = StreamingFadeTracker()
         midTracker.recordReveal(
             range: NSRange(location: 0, length: emojiMidBoundary.length),

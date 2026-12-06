@@ -236,10 +236,12 @@ final class TranslationResultLabel: MarkdownLabel {
         guard let textStorage, textStorage.length > 0 else { return }
         let now = CACurrentMediaTime()
         fadeTracker.clear()
+        let initialStagger = min(0.08, Double(textStorage.length) * 0.012)
         fadeTracker.recordReveal(
             range: NSRange(location: 0, length: textStorage.length),
             in: textStorage.string as NSString,
-            at: now
+            at: now,
+            staggerDuration: initialStagger
         )
         applyFadeAttributes(at: now)
         ensureFrameDriverRunning()
@@ -302,7 +304,7 @@ final class TranslationResultLabel: MarkdownLabel {
                     range: grownRange,
                     in: textStorage.string as NSString,
                     at: now,
-                    frameDuration: frameDuration
+                    staggerDuration: frameDuration
                 )
             } else if newUTF16Length < previousUTF16Length {
                 fadeTracker.clamp(toLength: newUTF16Length)
@@ -618,28 +620,33 @@ struct StreamingTextPacer {
         pendingCharacters.removeAll(keepingCapacity: true)
         pendingReadIndex = 0
         carry = 0
+        smoothedVelocity = 0
         return true
     }
 
     /// Advances revealed characters for a single frame of `deltaTime` seconds.
     mutating func advance(deltaTime: TimeInterval, markdownAware: Bool) -> Bool {
+        let dt = min(max(deltaTime, 1.0 / 240.0), 1.0 / 20.0)
         let backlog = pendingCharacters.count - pendingReadIndex
         guard backlog > 0 else {
             carry = 0
-            smoothedVelocity = 0
+            if smoothedVelocity > 0 {
+                smoothedVelocity *= exp(-dt * velocityResponseRate)
+                if smoothedVelocity < 1.0 {
+                    smoothedVelocity = 0
+                }
+            }
             return false
         }
 
-        let dt = min(max(deltaTime, 1.0 / 240.0), 1.0 / 20.0)
         let catchUp = isStreamFinished ? finishingCatchUpSeconds : activeCatchUpSeconds
         let minRate = isStreamFinished ? minFinishingRate : minActiveRate
         let desiredRate = max(minRate, Double(backlog) / catchUp)
         let smoothing = 1.0 - exp(-dt * velocityResponseRate)
-        if smoothedVelocity <= 0 {
-            smoothedVelocity = desiredRate
-        } else {
-            smoothedVelocity += (desiredRate - smoothedVelocity) * smoothing
+        if smoothedVelocity < minRate {
+            smoothedVelocity = minRate
         }
+        smoothedVelocity += (desiredRate - smoothedVelocity) * smoothing
 
         carry += smoothedVelocity * dt
         var revealCount = min(backlog, Int(floor(carry)))
@@ -678,16 +685,17 @@ struct StreamingTextPacer {
         pendingCharacters.removeAll(keepingCapacity: true)
         pendingReadIndex = 0
         carry = 0
+        smoothedVelocity = 0
         return true
     }
 
     // MARK: Private
 
-    private let activeCatchUpSeconds = 0.075
-    private let finishingCatchUpSeconds = 0.07
-    private let minActiveRate = 28.0
-    private let minFinishingRate = 55.0
-    private let velocityResponseRate = 12.0
+    private let activeCatchUpSeconds = 0.24
+    private let finishingCatchUpSeconds = 0.18
+    private let minActiveRate = 18.0
+    private let minFinishingRate = 32.0
+    private let velocityResponseRate = 5.5
     private let maxMarkdownLookahead = 4
     private let compactionThreshold = 512
 
@@ -746,9 +754,10 @@ struct StreamingFadeTracker {
         let alpha: CGFloat
     }
 
-    let fadeDuration: CFTimeInterval = 0.18
-    let maxTrailingUTF16Length = 6
-    let minimumAlpha = 0.06
+    let fadeDuration: CFTimeInterval = 0.30
+    let maxActiveUTF16Length = 64
+    let safetyRampUTF16Length = 16
+    let minimumAlpha = 0.0
 
     var hasActiveSegments: Bool {
         !segments.isEmpty
@@ -775,7 +784,7 @@ struct StreamingFadeTracker {
         range: NSRange,
         in text: NSString? = nil,
         at now: CFTimeInterval,
-        frameDuration: TimeInterval = 1.0 / 60.0
+        staggerDuration: TimeInterval = 1.0 / 60.0
     ) {
         guard range.length > 0, range.location >= 0 else { return }
         let units = composedRanges(for: range, in: text)
@@ -784,7 +793,7 @@ struct StreamingFadeTracker {
         var selectedUnits: [NSRange] = []
         var accumulatedUTF16 = 0
         for unit in units.reversed() {
-            if !selectedUnits.isEmpty, accumulatedUTF16 + unit.length > maxTrailingUTF16Length {
+            if !selectedUnits.isEmpty, accumulatedUTF16 + unit.length > maxActiveUTF16Length {
                 break
             }
             selectedUnits.append(unit)
@@ -795,29 +804,28 @@ struct StreamingFadeTracker {
         let effectiveAnchor = selectedUnits.first?.location ?? range.location
         clamp(toLength: effectiveAnchor)
 
+        // Preserve monotonic left-to-right fade order if an earlier staggered wave is still ahead of `now`.
+        let maxForwardLead: CFTimeInterval = 0.08
+        let baseStart: CFTimeInterval
+        if let lastStart = segments.last?.startTime, lastStart >= now {
+            baseStart = min(lastStart + 0.002, now + maxForwardLead)
+        } else {
+            baseStart = now
+        }
+
         if selectedUnits.count == 1, let unit = selectedUnits.first {
-            if let lastIndex = segments.indices.last {
-                let last = segments[lastIndex]
-                if last.location + last.length == unit.location,
-                   abs(last.startTime - now) < 0.001 {
-                    segments[lastIndex] = Segment(
-                        location: last.location,
-                        length: last.length + unit.length,
-                        startTime: last.startTime
-                    )
-                    return
-                }
-            }
-            segments.append(Segment(location: unit.location, length: unit.length, startTime: now))
+            segments.append(Segment(location: unit.location, length: unit.length, startTime: baseStart))
             return
         }
 
-        // Micro-stagger per composed character across one frame so multi-character bursts
-        // form a smooth horizontal gradient wave without splitting surrogate pairs.
-        let spread = min(max(frameDuration, 0.004), 0.016)
+        // Forward micro-stagger per composed character so every glyph starts at 0% opacity
+        // and forms a smooth left-to-right fade wave without splitting surrogate pairs.
+        let spread = min(max(staggerDuration, 0.004), maxForwardLead)
+        let availableLead = max(0, (now + maxForwardLead) - baseStart)
+        let effectiveSpread = min(spread, availableLead)
         for (index, unit) in selectedUnits.enumerated() {
-            let fractionOlder = Double(selectedUnits.count - 1 - index) / Double(selectedUnits.count)
-            let unitStartTime = now - spread * fractionOlder
+            let fraction = Double(index) / Double(selectedUnits.count)
+            let unitStartTime = baseStart + effectiveSpread * fraction
             segments.append(Segment(location: unit.location, length: unit.length, startTime: unitStartTime))
         }
     }
@@ -831,7 +839,7 @@ struct StreamingFadeTracker {
         clamp(toLength: maxLength)
         guard !segments.isEmpty else { return ([], []) }
 
-        var fadeWindowStart = max(0, maxLength - maxTrailingUTF16Length)
+        var fadeWindowStart = max(0, maxLength - maxActiveUTF16Length)
         if fadeWindowStart > 0, let text, fadeWindowStart < text.length {
             fadeWindowStart = text.rangeOfComposedCharacterSequence(at: fadeWindowStart).location
         }
@@ -862,18 +870,26 @@ struct StreamingFadeTracker {
             if elapsed >= fadeDuration {
                 completed.append(range)
             } else {
+                // Smoothstep (ease-in-out) starts with zero slope at 0% opacity so characters
+                // emerge softly from the background instead of popping in abruptly.
                 let timeProgress = min(max(elapsed / fadeDuration, 0), 1)
-                let timeEased = 1.0 - pow(1.0 - timeProgress, 3.0)
-                let timeAlpha = minimumAlpha + (1.0 - minimumAlpha) * timeEased
+                let timeSmoothstep = timeProgress * timeProgress * (3.0 - 2.0 * timeProgress)
+                let timeAlpha = minimumAlpha + (1.0 - minimumAlpha) * timeSmoothstep
 
-                // Spatial gradient guarantees earlier trailing characters approach 1.0 cleanly
-                // before leaving the fade window, eliminating mid-fade opacity jumps.
+                // Keep normal streaming 100% time-driven across the newest 48 UTF-16 units while
+                // gently ramping the oldest 16 units of the 64-unit safety window to 1.0 so fast
+                // local streams never snap when crossing `fadeWindowStart`.
+                let rampStart = maxActiveUTF16Length - safetyRampUTF16Length
                 let distanceFromEnd = max(0, maxLength - (activeLocation + activeLength))
-                let distanceProgress = min(1.0, Double(distanceFromEnd) / Double(maxTrailingUTF16Length))
-                let smoothstep = distanceProgress * distanceProgress * (3.0 - 2.0 * distanceProgress)
-                let distanceAlpha = minimumAlpha + (1.0 - minimumAlpha) * smoothstep
+                let safetyAlpha: Double
+                if distanceFromEnd > rampStart {
+                    let rampProgress = min(1.0, Double(distanceFromEnd - rampStart) / Double(safetyRampUTF16Length))
+                    safetyAlpha = rampProgress * rampProgress * (3.0 - 2.0 * rampProgress)
+                } else {
+                    safetyAlpha = 0
+                }
 
-                let alpha = CGFloat(max(timeAlpha, distanceAlpha))
+                let alpha = CGFloat(max(timeAlpha, safetyAlpha))
                 active.append(FadeSlice(range: range, alpha: alpha))
                 remaining.append(Segment(location: activeLocation, length: activeLength, startTime: segment.startTime))
             }
