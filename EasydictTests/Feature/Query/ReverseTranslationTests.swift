@@ -661,6 +661,8 @@ struct ReverseTranslationTests {
         defer { miniWindow.close() }
 
         let miniContentView = try #require(miniWindow.contentView)
+        let miniScrollView = try #require(miniWindow.queryViewController.value(forKey: "scrollView") as? NSScrollView)
+        #expect(!miniScrollView.hasVerticalScroller)
         #expect(!miniWindow.styleMask.contains(.titled))
         #expect(miniWindow.styleMask.contains(.resizable))
         #expect(!miniWindow.isOpaque)

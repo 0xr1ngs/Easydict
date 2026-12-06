@@ -438,8 +438,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
             make.height.mas_greaterThanOrEqualTo(miniWindowSize.height);
         }];
 
-        scrollView.hasVerticalScroller = YES;
-        scrollView.verticalScroller.controlSize = NSControlSizeSmall;
+        scrollView.hasVerticalScroller = NO;
         [scrollView setAutomaticallyAdjustsContentInsets:NO];
 
         CGFloat bottomInset = EZHorizontalCellSpacing_10 - EZVerticalCellSpacing_7 / 2;
