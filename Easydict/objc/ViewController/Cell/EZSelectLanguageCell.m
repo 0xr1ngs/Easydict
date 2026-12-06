@@ -41,13 +41,13 @@
 
 - (void)setup {
     self.wantsLayer = YES;
-    self.layer.cornerRadius = EZCornerRadius_8;
+    self.layer.cornerRadius = EZCornerRadius_6;
     
     NSView *languageBarView = [[NSView alloc] initWithFrame:self.bounds];
     [self addSubview:languageBarView];
     self.languageBarView = languageBarView;
     languageBarView.wantsLayer = YES;
-    languageBarView.layer.cornerRadius = EZCornerRadius_8;
+    languageBarView.layer.cornerRadius = EZCornerRadius_6;
     [languageBarView executeLight:^(NSView *barView) {
         barView.layer.backgroundColor = [NSColor ez_titleBarBgLightColor].CGColor;
     } dark:^(NSView *barView) {

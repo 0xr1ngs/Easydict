@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import Defaults
 @testable import Easydict
 import ObjectiveC
 import Testing
@@ -599,6 +600,87 @@ struct ReverseTranslationTests {
         #expect(!stopAudio.isHidden)
         #expect(!stopReplace.isHidden)
         stopCell.removeFromSuperview()
+    }
+
+    @Test("Custom OpenAI hides model name by default, updates live when toggled, and cards use 6pt corner radius")
+    func customOpenAIModelNameDefaultsHiddenAndHonorsToggle() throws {
+        let customService = CustomOpenAIService()
+        customService.uuid = "test-\(UUID().uuidString)"
+        defer {
+            Defaults.reset(
+                customService.showModelNameKey,
+                customService.supportedModelsKey,
+                customService.modelKey
+            )
+        }
+
+        #expect(!customService.defaultShowModelName)
+        #expect(!customService.showModelName)
+        #expect(OpenAIService().defaultShowModelName)
+
+        customService.supportedModels = "qwen3-8b"
+        customService.model = "qwen3-8b"
+        let result = QueryResult()
+        customService.result = result
+        result.translatedResults = ["测试结果。"]
+        result.isShowing = true
+        result.isStreamFinished = true
+
+        let cellType = try #require(NSClassFromString("EZResultView") as? NSView.Type)
+        let cell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        cell.setValue(customService, forKey: "service")
+        cell.setValue(result, forKey: "result")
+
+        let body = try #require(cell.value(forKey: "wordResultView") as? NSView)
+        let modelButton = try #require(cell.value(forKey: "serviceModelButton") as? NSButton)
+        #expect(cell.layer?.cornerRadius == 6)
+        #expect(body.layer?.cornerRadius == 6)
+        #expect(modelButton.isHidden)
+        #expect(modelButton.title.isEmpty)
+
+        customService.showModelName = true
+        NotificationCenter.default.post(
+            name: .serviceModelNameDisplayDidChange,
+            object: customService.serviceTypeWithUniqueIdentifier()
+        )
+        #expect(!modelButton.isHidden)
+        #expect(!modelButton.title.isEmpty)
+
+        customService.showModelName = false
+        NotificationCenter.default.post(
+            name: .serviceModelNameDisplayDidChange,
+            object: customService.serviceTypeWithUniqueIdentifier()
+        )
+        #expect(modelButton.isHidden)
+        #expect(modelButton.title.isEmpty)
+    }
+
+    @Test("Floating query windows use borderless 10pt panels while main window stays titled")
+    func floatingQueryWindowsUseBorderlessCompactCornerRadius() throws {
+        let miniWindow = EZBaseQueryWindow(windowType: .mini)
+        defer { miniWindow.close() }
+
+        let miniContentView = try #require(miniWindow.contentView)
+        #expect(!miniWindow.styleMask.contains(.titled))
+        #expect(miniWindow.styleMask.contains(.resizable))
+        #expect(!miniWindow.isOpaque)
+        #expect(miniWindow.hasShadow)
+        #expect(miniContentView.layer?.cornerRadius == 10)
+        #expect(miniContentView.layer?.masksToBounds == true)
+        if #available(macOS 14.0, *) {
+            #expect(miniContentView.clipsToBounds)
+        }
+        #expect(miniWindow.titleBar.superview === miniContentView)
+
+        let closeMenuItem = NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        #expect(miniWindow.validateUserInterfaceItem(closeMenuItem))
+
+        let mainWindow = EZBaseQueryWindow(windowType: .main)
+        defer { mainWindow.close() }
+
+        #expect(mainWindow.styleMask.contains(.titled))
+        #expect(mainWindow.isOpaque)
+        #expect(mainWindow.contentView?.layer?.cornerRadius == 6)
     }
 
     // MARK: Private

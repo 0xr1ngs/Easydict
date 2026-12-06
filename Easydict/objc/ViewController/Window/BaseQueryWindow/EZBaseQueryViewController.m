@@ -135,14 +135,27 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
 /// 用代码创建 NSViewController 貌似不会自动创建 view，需要手动初始化
 - (void)loadView {
     CGRect frame = [[EZLayoutManager shared] windowFrameWithType:self.windowType];
+    BOOL usesBorderlessPanel = self.windowType != EZWindowTypeMain;
     self.view = [[NSView alloc] initWithFrame:frame];
     self.view.wantsLayer = YES;
-    self.view.layer.cornerRadius = EZCornerRadius_8;
+    self.view.layer.cornerRadius = usesBorderlessPanel ? EZWindowCornerRadius_10 : EZCornerRadius_6;
     self.view.layer.masksToBounds = YES;
+    if (@available(macOS 14.0, *)) {
+        self.view.clipsToBounds = YES;
+    }
+    if (usesBorderlessPanel) {
+        self.view.layer.borderWidth = 0.5;
+    }
     [self.view executeLight:^(NSView *_Nonnull x) {
         x.layer.backgroundColor = [NSColor ez_mainViewBgLightColor].CGColor;
+        if (usesBorderlessPanel) {
+            x.layer.borderColor = [NSColor colorWithWhite:0.0 alpha:0.12].CGColor;
+        }
     } dark:^(NSView *_Nonnull x) {
         x.layer.backgroundColor = [NSColor ez_mainViewBgDarkColor].CGColor;
+        if (usesBorderlessPanel) {
+            x.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        }
     }];
 }
 
@@ -407,8 +420,9 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         [self.view addSubview:scrollView];
         _scrollView = scrollView;
 
+        BOOL usesBorderlessPanel = self.windowType != EZWindowTypeMain;
         scrollView.wantsLayer = YES;
-        scrollView.layer.cornerRadius = EZCornerRadius_8;
+        scrollView.layer.cornerRadius = EZCornerRadius_6;
         [scrollView executeLight:^(NSScrollView *scrollView) {
             scrollView.backgroundColor = [NSColor ez_mainViewBgLightColor];
         } dark:^(NSScrollView *scrollView) {
@@ -416,7 +430,7 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         }];
 
         [scrollView mas_makeConstraints:^(MASConstraintMaker *make) {
-            make.top.equalTo(self.view).offset(0);
+            make.top.equalTo(self.view).offset(usesBorderlessPanel ? EZTitlebarHeight_28 : 0);
             make.left.right.bottom.equalTo(self.view);
 
             CGSize miniWindowSize = [EZLayoutManager.shared minimumWindowSize:self.windowType];
@@ -2442,6 +2456,9 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         self.streamingWindowHeightVelocity = 0;
         [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
         [self stopStreamingWindowHeightSmoother];
+        if (!window.isOpaque) {
+            [window invalidateShadow];
+        }
     }
 
     [CATransaction commit];
@@ -2490,6 +2507,9 @@ static BOOL ez_frame_equal_with_tolerance(CGRect lhs, CGRect rhs, CGFloat tolera
         }
     } completionHandler:^{
         [self limitHeightOfWindow:window from:targetHeight to:targetHeight];
+        if (!window.isOpaque) {
+            [window invalidateShadow];
+        }
 
         // Newly visible cells can measure their content during the window animation.
         [self updateTableViewHeight];

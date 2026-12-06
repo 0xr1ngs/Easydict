@@ -455,6 +455,20 @@ public class StreamService: QueryService {
         set { Defaults[enableStreamingKey] = newValue }
     }
 
+    /// Default visibility of the model name badge in result headers.
+    var defaultShowModelName: Bool {
+        true
+    }
+
+    var showModelNameKey: Defaults.Key<Bool> {
+        boolDefaultsKey(.showModelName, defaultValue: defaultShowModelName)
+    }
+
+    var showModelName: Bool {
+        get { Defaults[showModelNameKey] }
+        set { Defaults[showModelNameKey] = newValue }
+    }
+
     /// Whether this service exposes the shared reasoning effort picker and
     /// sends the reasoning effort parameters. Defaults to `false`; services
     /// that support reasoning override it to `true` and read `configuredReasoningEffort`

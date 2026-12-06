@@ -11,6 +11,7 @@ import Foundation
 /// Swift Notification.Name extensions
 extension Notification.Name {
     static let serviceHasUpdated = Notification.Name("serviceHasUpdated")
+    static let serviceModelNameDisplayDidChange = Notification.Name("serviceModelNameDisplayDidChange")
     static let githubCopilotModelsDidChange = Notification.Name("githubCopilotModelsDidChange")
     static let openSettings = Notification.Name(EZOpenSettingsNotification)
     static let languagePreferenceChanged = Notification.Name(
@@ -35,6 +36,7 @@ extension Notification.Name {
 @objc
 extension NSNotification {
     static let serviceHasUpdated = Notification.Name.serviceHasUpdated
+    static let serviceModelNameDisplayDidChange = Notification.Name.serviceModelNameDisplayDidChange
     static let githubCopilotModelsDidChange = Notification.Name.githubCopilotModelsDidChange
     static let openSettings = Notification.Name.openSettings
     static let languagePreferenceChanged = Notification.Name.languagePreferenceChanged

@@ -38,13 +38,21 @@
     return self;
 }
 
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
 - (void)setup {
     [NSNotificationCenter.defaultCenter addObserver:self
                                           selector:@selector(copilotModelsDidChange:)
                                               name:NSNotification.githubCopilotModelsDidChange
                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                          selector:@selector(serviceModelNameDisplayDidChange:)
+                                              name:NSNotification.serviceModelNameDisplayDidChange
+                                            object:nil];
     self.wantsLayer = YES;
-    self.layer.cornerRadius = EZCornerRadius_8;
+    self.layer.cornerRadius = EZCornerRadius_6;
     [self.layer executeLight:^(CALayer *layer) {
         layer.backgroundColor = [NSColor ez_resultViewBgLightColor].CGColor;
     } dark:^(CALayer *layer) {
@@ -285,21 +293,8 @@
     self.serviceNameLabel.toolTip = serviceName;
     
     mm_weakify(self);
-    
-    if ([self isLLLStreamService:service]) {
-        [self updateServiceModelButton];
 
-        [self.serviceModelButton setClickBlock:^(EZButton *_Nonnull button) {
-            mm_strongify(self);
-            [self showModelSelectionMenu:button];
-        }];
-    } else {
-        self.serviceModelButton.title = @"";
-        self.serviceModelButton.hoverTitle = @"";
-        self.serviceModelButton.highlightTitle = @"";
-        self.serviceModelButton.toolTip = nil;
-        self.serviceModelButton.clickBlock = nil;
-    }
+    [self updateServiceModelButton];
     
     if (self.width > 0 && fabs(self.wordResultView.width - self.width) >= EZLayoutGeometryTolerance_0_5) {
         self.wordResultView.width = self.width;
@@ -346,7 +341,7 @@
     }];
     
     CGFloat modelButtonWidth = 0;
-    if ([self isLLLStreamService:self.service]) {
+    if ([self shouldShowServiceModelButton:self.service]) {
         [self.serviceModelButton sizeToFit];
         // 120 is fit for model name `llama-3.1-70b-versatile`
         modelButtonWidth = MIN(self.serviceModelButton.width, 120 * [self windowWidthRatio]);
@@ -514,6 +509,14 @@
     return [service isKindOfClass:[EZStreamService class]];
 }
 
+- (BOOL)shouldShowServiceModelButton:(EZQueryService *)service {
+    if (![self isLLLStreamService:service]) {
+        return NO;
+    }
+    EZStreamService *streamService = (EZStreamService *)service;
+    return streamService.showModelName;
+}
+
 - (void)showModelSelectionMenu:(EZButton *)sender {
     EZStreamService *service = (EZStreamService *)self.service;
     if (![self isLLLStreamService:service]) {
@@ -553,16 +556,39 @@
 }
 
 - (void)updateServiceModelButton {
-    if (![self isLLLStreamService:self.service]) {
+    if (![self shouldShowServiceModelButton:self.service]) {
+        self.serviceModelButton.hidden = YES;
+        self.serviceModelButton.title = @"";
+        self.serviceModelButton.hoverTitle = @"";
+        self.serviceModelButton.highlightTitle = @"";
+        self.serviceModelButton.toolTip = nil;
+        self.serviceModelButton.clickBlock = nil;
+        [self setNeedsUpdateConstraints:YES];
         return;
     }
     EZStreamService *service = (EZStreamService *)self.service;
     NSString *title = service.modelDisplayName;
+    self.serviceModelButton.hidden = NO;
     self.serviceModelButton.title = title;
     self.serviceModelButton.hoverTitle = title;
     self.serviceModelButton.highlightTitle = title;
     self.serviceModelButton.toolTip = [service modelSelectionTitleFor:service.model];
+    mm_weakify(self);
+    [self.serviceModelButton setClickBlock:^(EZButton *_Nonnull button) {
+        mm_strongify(self);
+        [self showModelSelectionMenu:button];
+    }];
     [self setNeedsUpdateConstraints:YES];
+}
+
+- (void)serviceModelNameDisplayDidChange:(NSNotification *)notification {
+    NSString *changedServiceId = notification.object;
+    if ([changedServiceId isKindOfClass:NSString.class] &&
+        changedServiceId.length > 0 &&
+        ![changedServiceId isEqualToString:self.service.serviceTypeWithUniqueIdentifier]) {
+        return;
+    }
+    [self updateServiceModelButton];
 }
 
 - (void)copilotModelsDidChange:(NSNotification *)notification {

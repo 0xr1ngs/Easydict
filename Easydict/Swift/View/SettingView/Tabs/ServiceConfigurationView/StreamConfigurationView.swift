@@ -30,6 +30,7 @@ struct StreamConfigurationView: View {
         showUsageStatusPicker: Bool = true,
         showThinkTagContent: Bool = true,
         showStreamingToggle: Bool = false,
+        showModelNameToggle: Bool = false,
         validationAction: (() -> ())? = nil,
         validationDisabled: Bool = false
     ) {
@@ -47,6 +48,7 @@ struct StreamConfigurationView: View {
         self.showUsageStatusPicker = showUsageStatusPicker
         self.showThinkTagSection = showThinkTagContent
         self.showStreamingToggle = showStreamingToggle
+        self.showModelNameToggle = showModelNameToggle
         self.validationAction = validationAction
         self.validationDisabled = validationDisabled
 
@@ -56,6 +58,7 @@ struct StreamConfigurationView: View {
         self._apiKey = .init(service.apiKeyKey)
         self._endpoint = .init(service.endpointKey)
         self._showCustomPromptTextEditor = .init(service.enableCustomPromptKey)
+        self._showModelName = .init(service.showModelNameKey)
     }
 
     // MARK: Internal
@@ -74,6 +77,7 @@ struct StreamConfigurationView: View {
     let showUsageStatusPicker: Bool
     let showThinkTagSection: Bool
     let showStreamingToggle: Bool
+    let showModelNameToggle: Bool
     let validationAction: (() -> ())?
     let validationDisabled: Bool
 
@@ -84,6 +88,7 @@ struct StreamConfigurationView: View {
 
     // show system prompt and user prompt, according to service.enableCustomPrompt
     @Default var showCustomPromptTextEditor: Bool
+    @Default var showModelName: Bool
 
     var body: some View {
         ServiceConfigurationSecretSectionView(
@@ -227,6 +232,20 @@ struct StreamConfigurationView: View {
                     key: service.enableStreamingKey,
                     footnote: "service.configuration.custom_openai.enable_streaming.footnote"
                 )
+            }
+
+            if showModelNameToggle {
+                ToggleCell(
+                    titleKey: "service.configuration.custom_openai.show_model_name.title",
+                    key: service.showModelNameKey,
+                    footnote: "service.configuration.custom_openai.show_model_name.footnote"
+                )
+                .onChange(of: showModelName) { _ in
+                    NotificationCenter.default.post(
+                        name: .serviceModelNameDisplayDidChange,
+                        object: service.serviceTypeWithUniqueIdentifier()
+                    )
+                }
             }
 
             if !service.uuid.isEmpty {

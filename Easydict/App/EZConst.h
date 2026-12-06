@@ -12,7 +12,8 @@
 static CGFloat const EZHorizontalCellSpacing_10 = 10;
 static CGFloat const EZVerticalCellSpacing_7 = 7;
 
-static CGFloat const EZCornerRadius_8 = 8;
+static CGFloat const EZCornerRadius_6 = 6;
+static CGFloat const EZWindowCornerRadius_10 = 10;
 
 static CGFloat const EZTitlebarHeight_28 = 28;
 

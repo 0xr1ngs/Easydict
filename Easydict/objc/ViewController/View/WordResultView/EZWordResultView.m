@@ -172,7 +172,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     self = [super initWithFrame:frame];
     if (self) {
         self.wantsLayer = YES;
-        self.layer.cornerRadius = EZCornerRadius_8;
+        self.layer.cornerRadius = EZCornerRadius_6;
         self.layer.masksToBounds = YES;
         if (@available(macOS 14.0, *)) {
             self.clipsToBounds = YES;

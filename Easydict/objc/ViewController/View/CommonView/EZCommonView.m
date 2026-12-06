@@ -27,7 +27,7 @@
 
 - (void)setupUI {
     self.wantsLayer = YES;
-    self.layer.cornerRadius = EZCornerRadius_8;
+    self.layer.cornerRadius = EZCornerRadius_6;
     [self.layer executeLight:^(id _Nonnull x) {
         [x setBackgroundColor:[NSColor ez_queryViewBgLightColor].CGColor];
     } dark:^(id _Nonnull x) {
