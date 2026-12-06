@@ -34,6 +34,8 @@
 #import <math.h>
 
 static const CGFloat kHorizontalMargin_8 = 8;
+static const CGFloat kStreamingHiddenBottomPadding = 10;
+static const NSTimeInterval kStreamingToolbarFadeDuration = 0.22;
 static const CGFloat kVerticalMargin_12 = 12;
 static const CGFloat kVerticalPadding_6 = 6;
 static const CGFloat kBlueTextButtonVerticalPadding_2 = 2;
@@ -115,12 +117,15 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
 @property (nonatomic, weak, nullable) EZTranslationResultLabel *streamingResultLabel;
 @property (nonatomic, weak, nullable) NSView *streamingTextClipView;
+@property (nonatomic, strong, nullable) MASConstraint *streamingClipBottomConstraint;
 @property (nonatomic, weak, nullable) EZAudioButton *audioButton;
 @property (nonatomic, weak, nullable) EZCopyButton *textCopyButton;
 @property (nonatomic, weak, nullable) EZOpenLinkButton *linkButton;
+@property (nonatomic, weak, nullable) EZSymbolImageButton *ankiButton;
 @property (nonatomic, weak, nullable) EDMarkdownToggleButton *markdownToggleButton;
 
 @property (nonatomic, assign) BOOL canUpdateStreamingTextInPlace;
+@property (nonatomic, assign) BOOL isStreamingToolbarHidden;
 @property (nonatomic, assign) BOOL renderedShowBigWord;
 @property (nonatomic, assign) BOOL renderedShowReplaceButton;
 @property (nonatomic, assign) BOOL renderedHasLinkButton;
@@ -134,6 +139,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 @property (nonatomic, assign) CGFloat streamingHeightVelocity;
 
 @property (nonatomic, assign) CGFloat bottomViewHeight;
+@property (nonatomic, assign) CGFloat expandedBottomViewHeight;
 
 @property (nonatomic, assign) CGFloat fontSizeRatio;
 
@@ -164,6 +170,10 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     if (self) {
         self.wantsLayer = YES;
         self.layer.cornerRadius = EZCornerRadius_8;
+        self.layer.masksToBounds = YES;
+        if (@available(macOS 14.0, *)) {
+            self.clipsToBounds = YES;
+        }
         self.fontSizeRatio = MyConfiguration.shared.fontSizeRatio;
         [self.layer executeLight:^(CALayer *layer) {
             layer.backgroundColor = [NSColor ez_resultViewBgLightColor].CGColor;
@@ -179,7 +189,9 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 }
 
 - (BOOL)isStreamingPresentationActive {
-    return self.streamingResultLabel.isStreamingPresentationActive || self.hasPendingStreamingHeightTransition;
+    return self.streamingResultLabel.isStreamingPresentationActive ||
+        self.hasPendingStreamingHeightTransition ||
+        (self.isStreamingToolbarHidden && self.result.isStreamFinished);
 }
 
 - (BOOL)hasPendingStreamingHeightTransition {
@@ -198,12 +210,105 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         self.streamingContentHeightDidChangeBlock != nil;
 }
 
+- (void)updateStreamingClipBottomConstraint {
+    if (!self.streamingClipBottomConstraint) {
+        return;
+    }
+    CGFloat bottomInset = self.bottomViewHeight;
+    if (!self.isStreamingToolbarHidden && self.expandedBottomViewHeight > kStreamingHiddenBottomPadding) {
+        CGFloat contentBottom = self.renderedFixedHeightAboveResultLabel + self.renderedResultLabelSize.height;
+        CGFloat availableBottom = _viewHeight - contentBottom;
+        bottomInset = MIN(self.expandedBottomViewHeight, MAX(kStreamingHiddenBottomPadding, availableBottom));
+    }
+    self.streamingClipBottomConstraint.offset = -bottomInset;
+}
+
+- (void)applyStreamingToolbarVisibilityAnimated:(BOOL)animated {
+    BOOL hidden = self.isStreamingToolbarHidden;
+    NSArray<NSButton *> *buttons = @[
+        self.audioButton ?: (id)NSNull.null,
+        self.textCopyButton ?: (id)NSNull.null,
+        self.linkButton ?: (id)NSNull.null,
+        self.replaceTextButton ?: (id)NSNull.null,
+        self.ankiButton ?: (id)NSNull.null,
+        self.markdownToggleButton ?: (id)NSNull.null,
+    ];
+
+    BOOL shouldAnimateReveal = animated &&
+        !hidden &&
+        self.window != nil &&
+        self.window.isVisible &&
+        !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+
+    if (shouldAnimateReveal) {
+        for (id item in buttons) {
+            if (![item isKindOfClass:NSButton.class]) {
+                continue;
+            }
+            NSButton *button = (NSButton *)item;
+            BOOL shouldBeVisible = (button == self.replaceTextButton) ? self.renderedShowReplaceButton : YES;
+            button.hidden = !shouldBeVisible;
+            button.alphaValue = shouldBeVisible ? 0.0 : 1.0;
+        }
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+            context.duration = kStreamingToolbarFadeDuration;
+            context.allowsImplicitAnimation = YES;
+            context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            [CATransaction setDisableActions:NO];
+            for (id item in buttons) {
+                if (![item isKindOfClass:NSButton.class]) {
+                    continue;
+                }
+                NSButton *button = (NSButton *)item;
+                if (!button.hidden) {
+                    button.animator.alphaValue = 1.0;
+                }
+            }
+        } completionHandler:nil];
+        return;
+    }
+
+    for (id item in buttons) {
+        if (![item isKindOfClass:NSButton.class]) {
+            continue;
+        }
+        NSButton *button = (NSButton *)item;
+        BOOL shouldBeVisible = !hidden && ((button == self.replaceTextButton) ? self.renderedShowReplaceButton : YES);
+        button.hidden = !shouldBeVisible;
+        button.alphaValue = shouldBeVisible ? 1.0 : 0.0;
+    }
+}
+
+- (BOOL)revealStreamingBottomToolbarForce:(BOOL)force animated:(BOOL)animated {
+    if (!self.isStreamingToolbarHidden) {
+        return NO;
+    }
+    if (!force) {
+        if (!self.canUpdateStreamingTextInPlace ||
+            !self.result.isStreamFinished ||
+            self.streamingResultLabel.hasPendingStreamingText ||
+            self.hasPendingStreamingHeightTransition) {
+            return NO;
+        }
+    }
+
+    self.isStreamingToolbarHidden = NO;
+    self.bottomViewHeight = self.expandedBottomViewHeight;
+    _targetViewHeight = self.renderedFixedHeightAboveResultLabel + self.renderedResultLabelSize.height + self.bottomViewHeight;
+    [self updateStreamingClipBottomConstraint];
+    [self applyStreamingToolbarVisibilityAnimated:animated];
+    return YES;
+}
+
 - (BOOL)stepStreamingHeightWithDeltaTime:(CFTimeInterval)deltaTime
                               smoothTime:(CGFloat)smoothTime
                                 maxSpeed:(CGFloat)maxSpeed {
     if (!self.hasPendingStreamingHeightTransition) {
-        self.streamingHeightVelocity = 0;
-        return NO;
+        if (![self revealStreamingBottomToolbarForce:NO animated:YES] ||
+            !self.hasPendingStreamingHeightTransition) {
+            self.streamingHeightVelocity = 0;
+            return NO;
+        }
     }
 
     CGFloat velocity = self.streamingHeightVelocity;
@@ -213,17 +318,28 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
                                                               smoothTime:smoothTime
                                                                 maxSpeed:maxSpeed
                                                                deltaTime:deltaTime];
-    if (fabs(_targetViewHeight - nextHeight) < EZLayoutGeometryTolerance_0_5) {
+    BOOL reachedTarget = fabs(_targetViewHeight - nextHeight) < EZLayoutGeometryTolerance_0_5;
+    if (reachedTarget) {
         nextHeight = _targetViewHeight;
-        velocity = 0;
     }
 
-    self.streamingHeightVelocity = velocity;
-    if (fabs(nextHeight - _viewHeight) < 0.01 && fabs(_targetViewHeight - nextHeight) >= EZLayoutGeometryTolerance_0_5) {
+    if (!reachedTarget && fabs(nextHeight - _viewHeight) < 0.01) {
+        self.streamingHeightVelocity = velocity;
         return NO;
     }
 
     _viewHeight = nextHeight;
+    [self updateStreamingClipBottomConstraint];
+
+    if (reachedTarget) {
+        BOOL revealedToolbar = [self revealStreamingBottomToolbarForce:NO animated:YES];
+        // Carry positive unfold velocity smoothly into the +24pt toolbar reveal with no pause.
+        self.streamingHeightVelocity = (revealedToolbar && self.hasPendingStreamingHeightTransition)
+            ? MAX(0.0, velocity)
+            : 0.0;
+    } else {
+        self.streamingHeightVelocity = velocity;
+    }
     return YES;
 }
 
@@ -232,18 +348,28 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     if (!self.canUpdateStreamingTextInPlace) {
         return NO;
     }
-    if (fabs(_targetViewHeight - _viewHeight) < EZLayoutGeometryTolerance_0_5) {
-        _viewHeight = _targetViewHeight;
-        return NO;
-    }
+    BOOL didChange = fabs(_targetViewHeight - _viewHeight) >= EZLayoutGeometryTolerance_0_5;
     _viewHeight = _targetViewHeight;
-    return YES;
+    if (self.isStreamingToolbarHidden &&
+        self.result.isStreamFinished &&
+        !self.streamingResultLabel.hasPendingStreamingText) {
+        if ([self revealStreamingBottomToolbarForce:YES animated:NO]) {
+            _viewHeight = _targetViewHeight;
+            didChange = YES;
+        }
+    }
+    [self updateStreamingClipBottomConstraint];
+    return didChange;
 }
 
 - (void)finishStreamingPresentation {
     [self.streamingResultLabel stopStreamingPresentationWithFlush:YES];
     [self handleStreamingDisplayedTextDidChange];
+    BOOL didChange = [self revealStreamingBottomToolbarForce:YES animated:NO];
     if ([self snapStreamingHeightToTarget]) {
+        didChange = YES;
+    }
+    if (didChange) {
         if (self.streamingContentHeightDidChangeBlock) {
             self.streamingContentHeightDidChangeBlock(_viewHeight);
         } else if (self.updateViewHeightBlock) {
@@ -271,18 +397,23 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     }
 
     self.streamingResultLabel.onStreamingDisplayDidChange = nil;
+    self.streamingResultLabel.onStreamingTextDidCatchUp = nil;
     [self.streamingResultLabel stopStreamingPresentationWithFlush:NO];
 
     self.result = result;
     self.fontSizeRatio = MyConfiguration.shared.fontSizeRatio;
     self.canUpdateStreamingTextInPlace = NO;
+    self.isStreamingToolbarHidden = NO;
     self.streamingResultLabel = nil;
     self.streamingTextClipView = nil;
+    self.streamingClipBottomConstraint = nil;
     self.audioButton = nil;
     self.textCopyButton = nil;
     self.linkButton = nil;
+    self.ankiButton = nil;
     self.markdownToggleButton = nil;
     self.streamingHeightVelocity = 0;
+    self.expandedBottomViewHeight = 0;
     _targetViewHeight = 0;
 
     EZTranslateWordResult *wordResult = result.wordResult;
@@ -1059,16 +1190,25 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         }
     }
 
-    [self setupBottomToolBarButtons:result lastView:lastView height:height];
-
-    if (!shouldRenderHTML &&
+    BOOL canEnableInPlaceStreaming = !shouldRenderHTML &&
         !EZResultNeedsDictionaryHTMLHeight(result) &&
         wordResult == nil &&
         result.promptURL.length == 0 &&
         result.errorMessage.length == 0 &&
         !result.isCombinedOCRFailure &&
         createdStreamingLabel != nil &&
-        self.width > resultLabelExceptedWidth) {
+        self.width > resultLabelExceptedWidth;
+
+    BOOL deferToolbarDuringStreaming = canEnableInPlaceStreaming &&
+        self.streamingTextClipView != nil &&
+        lastView == self.streamingTextClipView &&
+        [self.service isStream] &&
+        !result.isStreamFinished;
+    self.isStreamingToolbarHidden = deferToolbarDuringStreaming;
+
+    [self setupBottomToolBarButtons:result lastView:lastView height:height];
+
+    if (canEnableInPlaceStreaming) {
         self.streamingResultLabel = createdStreamingLabel;
         self.renderedShowBigWord = didShowBigWord;
         self.renderedTopInset = result.translateResultsTopInset;
@@ -1091,6 +1231,31 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
             }
             [self handleStreamingDisplayedTextDidChange];
         };
+        createdStreamingLabel.onStreamingTextDidCatchUp = ^{
+            mm_strongify(self);
+            if (!self || self.streamingResultLabel != weakLabel) {
+                return;
+            }
+            [self handleStreamingTextDidCatchUp];
+        };
+    }
+}
+
+- (void)handleStreamingTextDidCatchUp {
+    if (![self revealStreamingBottomToolbarForce:NO animated:[self shouldSmoothStreamingHeightTransition]]) {
+        return;
+    }
+    if ([self shouldSmoothStreamingHeightTransition]) {
+        self.streamingContentHeightDidChangeBlock(_viewHeight);
+        return;
+    }
+    _viewHeight = _targetViewHeight;
+    self.streamingHeightVelocity = 0;
+    [self updateStreamingClipBottomConstraint];
+    if (self.streamingContentHeightDidChangeBlock) {
+        self.streamingContentHeightDidChangeBlock(_viewHeight);
+    } else if (self.updateViewHeightBlock) {
+        self.updateViewHeightBlock(_viewHeight);
     }
 }
 
@@ -1130,6 +1295,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
     _viewHeight = _targetViewHeight;
     self.streamingHeightVelocity = 0;
+    [self updateStreamingClipBottomConstraint];
     if (self.streamingContentHeightDidChangeBlock) {
         self.streamingContentHeightDidChangeBlock(_viewHeight);
     } else if (self.updateViewHeightBlock) {
@@ -1219,10 +1385,23 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     self.markdownToggleButton.markdownEnabled = result.isMarkdownRenderingEnabled;
 
     _targetViewHeight = self.renderedFixedHeightAboveResultLabel + labelSize.height + self.bottomViewHeight;
-    if (widthChanged || ![self shouldSmoothStreamingHeightTransition]) {
+    BOOL shouldSmooth = !widthChanged && [self shouldSmoothStreamingHeightTransition];
+    if (!shouldSmooth) {
         _viewHeight = _targetViewHeight;
         self.streamingHeightVelocity = 0;
     }
+
+    if (self.isStreamingToolbarHidden &&
+        result.isStreamFinished &&
+        !resultLabel.hasPendingStreamingText &&
+        !self.hasPendingStreamingHeightTransition) {
+        [self revealStreamingBottomToolbarForce:NO animated:shouldSmooth];
+        if (!shouldSmooth) {
+            _viewHeight = _targetViewHeight;
+            self.streamingHeightVelocity = 0;
+        }
+    }
+    [self updateStreamingClipBottomConstraint];
     return YES;
 }
 
@@ -1306,10 +1485,19 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     CGFloat audioButtonTopOffset = 6;
     CGFloat buttonPadding = EZAudioButtonRightPadding_1;
 
-    BOOL useBottomAnchoredToolbar = (self.streamingTextClipView != nil && lastView == self.streamingTextClipView);
+    CGFloat expandedBottomHeight = audioButtonTopOffset + EZAudioButtonWidthHeight_24 + EZAudioButtonBottomMargin_4;
+    self.expandedBottomViewHeight = expandedBottomHeight;
+    self.bottomViewHeight = self.isStreamingToolbarHidden ? kStreamingHiddenBottomPadding : expandedBottomHeight;
+
+    BOOL useStreamingClipToolbar = (self.streamingTextClipView != nil && lastView == self.streamingTextClipView);
+    if (useStreamingClipToolbar) {
+        [self.streamingTextClipView mas_makeConstraints:^(MASConstraintMaker *make) {
+            self.streamingClipBottomConstraint = make.bottom.equalTo(self).offset(-self.bottomViewHeight);
+        }];
+    }
     [audioButton mas_makeConstraints:^(MASConstraintMaker *make) {
-        if (useBottomAnchoredToolbar) {
-            make.bottom.equalTo(self).offset(-EZAudioButtonBottomMargin_4);
+        if (useStreamingClipToolbar) {
+            make.top.equalTo(self.streamingTextClipView.mas_bottom).offset(audioButtonTopOffset);
         } else if (lastView) {
             make.top.equalTo(lastView.mas_bottom).offset(audioButtonTopOffset);
         } else {
@@ -1319,14 +1507,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
         make.left.offset(audioButtonLeftOffset);
         make.width.height.mas_equalTo(EZAudioButtonWidthHeight_24);
     }];
-    if (useBottomAnchoredToolbar) {
-        [self.streamingTextClipView mas_makeConstraints:^(MASConstraintMaker *make) {
-            make.bottom.equalTo(audioButton.mas_top).offset(-audioButtonTopOffset);
-        }];
-    }
     lastView = audioButton;
-
-    self.bottomViewHeight = audioButtonTopOffset + EZAudioButtonWidthHeight_24 + EZAudioButtonBottomMargin_4;
 
     height += self.bottomViewHeight;
     _viewHeight = height;
@@ -1410,6 +1591,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     if (shouldShowAnkiButton) {
         EZSymbolImageButton *ankiButton = [EZSymbolImageButton buttonWithSybolImageName:AnkiConnectClient.addNoteButtonSymbolName];
         [self addSubview:ankiButton];
+        self.ankiButton = ankiButton;
         ankiButton.enabled = YES;
         ankiButton.toolTip = NSLocalizedString(@"anki.connect.add_button", nil);
         ankiButton.mas_key = @"result_ankiButton";
@@ -1472,6 +1654,8 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
             make.width.height.bottom.equalTo(audioButton);
         }];
     }
+
+    [self applyStreamingToolbarVisibilityAnimated:NO];
 
     // webView height need time to calculate, and the value will be called back later.
     if (EZResultNeedsDictionaryHTMLHeight(result)) {

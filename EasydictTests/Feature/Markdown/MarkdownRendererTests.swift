@@ -603,11 +603,22 @@ struct MarkdownRendererTests {
         label.seedStreamingText("...", markdownEnabled: false, isStreaming: true)
 
         _ = label.setStreamingTargetText("... مرحبا بكم", markdownEnabled: false, isStreamFinished: true)
-        for index in 0 ..< 40 {
-            _ = label.stepStreamingPresentation(
-                now: 10.0 + Double(index) * (1.0 / 60.0),
-                deltaTime: 1.0 / 60.0
-            )
+        var didCatchUpCallbackFire = false
+        label.onStreamingTextDidCatchUp = {
+            didCatchUpCallbackFire = true
+        }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            #expect(label.hasPendingStreamingText)
+            for index in 0 ..< 40 {
+                _ = label.stepStreamingPresentation(
+                    now: 10.0 + Double(index) * (1.0 / 60.0),
+                    deltaTime: 1.0 / 60.0
+                )
+            }
+            #expect(!label.hasPendingStreamingText)
+            #expect(didCatchUpCallbackFire)
+        } else {
+            #expect(!label.hasPendingStreamingText)
         }
         #expect(label.string == "... مرحبا بكم")
         let style = label.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle

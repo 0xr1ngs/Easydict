@@ -269,6 +269,9 @@ struct ReverseTranslationTests {
         #expect(updateInPlace(cell, selector, result).boolValue)
         #expect(stopButton.isHidden)
         #expect(body.subviews.map(ObjectIdentifier.init) == initialSubviews)
+        let toolbarHiddenAfterFinish = try #require(body.value(forKey: "isStreamingToolbarHidden") as? Bool)
+        #expect(!toolbarHiddenAfterFinish)
+        #expect(result.viewHeight > wideStreamingHeight)
 
         result.error = QueryError(type: .api)
         #expect(!updateInPlace(cell, selector, result).boolValue)
@@ -487,6 +490,14 @@ struct ReverseTranslationTests {
         typealias SnapHeightIMP = @convention(c) (AnyObject, Selector) -> ObjCBool
         let snapHeight = unsafeBitCast(method_getImplementation(snapMethod), to: SnapHeightIMP.self)
 
+        let body = try #require(cell.value(forKey: "wordResultView") as? NSView)
+        let audioButton = try #require(body.value(forKey: "audioButton") as? NSButton)
+        let replaceButton = try #require(body.value(forKey: "replaceTextButton") as? NSButton)
+        let initiallyHidden = try #require(body.value(forKey: "isStreamingToolbarHidden") as? Bool)
+        #expect(initiallyHidden)
+        #expect(audioButton.isHidden)
+        #expect(replaceButton.isHidden)
+
         // Non-prefix rewrite triggers synchronous snap in pacer while deferring card height smoothly.
         let longRewrittenText = String(
             repeating: "这是一段重写后明显变长的流式译文，用来验证卡片高度与底部工具栏平滑步进展开。",
@@ -498,25 +509,81 @@ struct ReverseTranslationTests {
         #expect(didReuse)
 
         if window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let body = try #require(cell.value(forKey: "wordResultView") as? NSView)
-            let targetHeight = try #require(body.value(forKey: "targetViewHeight") as? CGFloat)
+            let textTargetHeight = try #require(body.value(forKey: "targetViewHeight") as? CGFloat)
             let pending = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
-            #expect(targetHeight + 30 > initialHeight)
+            let stillHiddenWhileUnfolding = try #require(body.value(forKey: "isStreamingToolbarHidden") as? Bool)
+            #expect(textTargetHeight + 30 > initialHeight)
             #expect(pending)
+            #expect(stillHiddenWhileUnfolding)
+            #expect(audioButton.isHidden)
             #expect(result.viewHeight == initialHeight)
 
             let didStep = stepHeight(cell, stepSelector, 1.0 / 60.0, 0.22, 360.0).boolValue
             #expect(didStep)
             #expect(result.viewHeight > initialHeight)
-            #expect(result.viewHeight < targetHeight + 30)
+            #expect(result.viewHeight < textTargetHeight + 30)
+
+            // Stepping until text finishes unfolding reveals the +24pt toolbar smoothly without clipping text.
+            var revealedViaStep = false
+            for _ in 0 ..< 240 where !revealedViaStep {
+                _ = stepHeight(cell, stepSelector, 1.0 / 60.0, 0.22, 360.0)
+                let hiddenNow = try #require(body.value(forKey: "isStreamingToolbarHidden") as? Bool)
+                if !hiddenNow {
+                    revealedViaStep = true
+                }
+            }
+            #expect(revealedViaStep)
+            let pendingForToolbar = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
+            let finalTargetHeight = try #require(body.value(forKey: "targetViewHeight") as? CGFloat)
+            #expect(pendingForToolbar)
+            #expect(finalTargetHeight > textTargetHeight + 20)
+            #expect(!audioButton.isHidden)
+            #expect(replaceButton.isHidden)
+
+            // Verify clipView does not clip the last line of text during the +24pt toolbar reveal.
+            cell.setFrameSize(NSSize(width: 504, height: result.viewHeight))
+            cell.layoutSubtreeIfNeeded()
+            let revealClipView = try #require(body.value(forKey: "streamingTextClipView") as? NSView)
+            let revealResultLabel = try #require(body.value(forKey: "streamingResultLabel") as? NSView)
+            #expect(revealClipView.frame.height >= revealResultLabel.frame.height - 0.5)
 
             let didSnap = snapHeight(cell, snapSelector).boolValue
             #expect(didSnap)
             let pendingAfterSnap = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
             #expect(!pendingAfterSnap)
-            #expect(abs(result.viewHeight - (targetHeight + 30)) < 0.5)
+            #expect(abs(result.viewHeight - (finalTargetHeight + 30)) < 0.5)
         }
         cell.removeFromSuperview()
+
+        // 3. Clicking Stop mid-stream immediately reveals toolbar (including replaceTextButton when enabled).
+        let stopCell = cellType.init(frame: NSRect(x: 0, y: 0, width: 504, height: 300))
+        window.contentView?.addSubview(stopCell)
+        let stopService = ReverseTranslationService()
+        stopService.streaming = true
+        let stopResult = QueryResult()
+        stopService.result = stopResult
+        stopResult.showReplaceButton = true
+        stopResult.translatedResults = ["流式输出中途被停止。"]
+        stopResult.isShowing = true
+        stopResult.isStreamFinished = false
+        stopCell.setValue(stopService, forKey: "service")
+        stopCell.setValue(stopResult, forKey: "result")
+
+        let stopBody = try #require(stopCell.value(forKey: "wordResultView") as? NSView)
+        let stopAudio = try #require(stopBody.value(forKey: "audioButton") as? NSButton)
+        let stopReplace = try #require(stopBody.value(forKey: "replaceTextButton") as? NSButton)
+        let stopHiddenBefore = try #require(stopBody.value(forKey: "isStreamingToolbarHidden") as? Bool)
+        #expect(stopHiddenBefore)
+        #expect(stopAudio.isHidden)
+        #expect(stopReplace.isHidden)
+
+        stopResult.isStreamFinished = true
+        stopBody.perform(NSSelectorFromString("finishStreamingPresentation"))
+        let stopHiddenAfter = try #require(stopBody.value(forKey: "isStreamingToolbarHidden") as? Bool)
+        #expect(!stopHiddenAfter)
+        #expect(!stopAudio.isHidden)
+        #expect(!stopReplace.isHidden)
+        stopCell.removeFromSuperview()
     }
 
     // MARK: Private

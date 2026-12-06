@@ -23,6 +23,11 @@ final class TranslationResultLabel: MarkdownLabel {
     // MARK: Internal
 
     @objc var onStreamingDisplayDidChange: (() -> ())?
+    @objc var onStreamingTextDidCatchUp: (() -> ())?
+
+    @objc var hasPendingStreamingText: Bool {
+        !pacer.isCaughtUp
+    }
 
     @objc var isStreamingPresentationActive: Bool {
         !pacer.isCaughtUp || fadeTracker.hasActiveSegments || frameDriver?.isRunning == true
@@ -185,6 +190,7 @@ final class TranslationResultLabel: MarkdownLabel {
 
     @discardableResult
     func stepStreamingPresentation(now: CFTimeInterval, deltaTime: TimeInterval) -> Bool {
+        let wasCaughtUp = pacer.isCaughtUp
         let didAdvance = pacer.advance(deltaTime: deltaTime, markdownAware: markdownEnabled)
         if didAdvance {
             applyRenderedStreamingText(
@@ -204,6 +210,9 @@ final class TranslationResultLabel: MarkdownLabel {
 
         if didAdvance {
             onStreamingDisplayDidChange?()
+        }
+        if !wasCaughtUp, pacer.isCaughtUp, !isStreamingActive {
+            onStreamingTextDidCatchUp?()
         }
         return didAdvance
     }

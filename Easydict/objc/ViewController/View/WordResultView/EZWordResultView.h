@@ -20,6 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) CGFloat targetViewHeight;
 @property (nonatomic, assign, readonly) BOOL isStreamingPresentationActive;
 @property (nonatomic, assign, readonly) BOOL hasPendingStreamingHeightTransition;
+@property (nonatomic, assign, readonly) BOOL isStreamingToolbarHidden;
 @property (nonatomic, strong, readonly) EZQueryResult *result;
 @property (nonatomic, strong) EZQueryService *service;
 @property (nonatomic, strong, nullable) WKWebView *webView;
