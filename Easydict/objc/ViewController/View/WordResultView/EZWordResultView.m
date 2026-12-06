@@ -35,7 +35,9 @@
 
 static const CGFloat kHorizontalMargin_8 = 8;
 static const CGFloat kStreamingHiddenBottomPadding = 10;
-static const NSTimeInterval kStreamingToolbarFadeDuration = 0.22;
+static const CGFloat kStreamingToolbarRevealLeadDistance = 8.0;
+static const CGFloat kStreamingToolbarRevealSmoothTime = 0.08;
+static const NSTimeInterval kStreamingToolbarFadeDuration = 0.08;
 static const CGFloat kVerticalMargin_12 = 12;
 static const CGFloat kVerticalPadding_6 = 6;
 static const CGFloat kBlueTextButtonVerticalPadding_2 = 2;
@@ -126,6 +128,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 
 @property (nonatomic, assign) BOOL canUpdateStreamingTextInPlace;
 @property (nonatomic, assign) BOOL isStreamingToolbarHidden;
+@property (nonatomic, assign) BOOL isRevealingStreamingToolbar;
 @property (nonatomic, assign) BOOL renderedShowBigWord;
 @property (nonatomic, assign) BOOL renderedShowReplaceButton;
 @property (nonatomic, assign) BOOL renderedHasLinkButton;
@@ -279,20 +282,24 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     }
 }
 
+- (BOOL)isReadyToRevealStreamingToolbar {
+    return self.isStreamingToolbarHidden &&
+        self.canUpdateStreamingTextInPlace &&
+        self.result.isStreamFinished &&
+        !self.streamingResultLabel.hasPendingStreamingText &&
+        fabs(_targetViewHeight - _viewHeight) <= kStreamingToolbarRevealLeadDistance;
+}
+
 - (BOOL)revealStreamingBottomToolbarForce:(BOOL)force animated:(BOOL)animated {
     if (!self.isStreamingToolbarHidden) {
         return NO;
     }
-    if (!force) {
-        if (!self.canUpdateStreamingTextInPlace ||
-            !self.result.isStreamFinished ||
-            self.streamingResultLabel.hasPendingStreamingText ||
-            self.hasPendingStreamingHeightTransition) {
-            return NO;
-        }
+    if (!force && ![self isReadyToRevealStreamingToolbar]) {
+        return NO;
     }
 
     self.isStreamingToolbarHidden = NO;
+    self.isRevealingStreamingToolbar = animated;
     self.bottomViewHeight = self.expandedBottomViewHeight;
     _targetViewHeight = self.renderedFixedHeightAboveResultLabel + self.renderedResultLabelSize.height + self.bottomViewHeight;
     [self updateStreamingClipBottomConstraint];
@@ -306,16 +313,20 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     if (!self.hasPendingStreamingHeightTransition) {
         if (![self revealStreamingBottomToolbarForce:NO animated:YES] ||
             !self.hasPendingStreamingHeightTransition) {
+            self.isRevealingStreamingToolbar = NO;
             self.streamingHeightVelocity = 0;
             return NO;
         }
     }
 
+    CGFloat effectiveSmoothTime = self.isRevealingStreamingToolbar
+        ? MIN(smoothTime, kStreamingToolbarRevealSmoothTime)
+        : smoothTime;
     CGFloat velocity = self.streamingHeightVelocity;
     CGFloat nextHeight = [EZBaseQueryViewController smoothDampHeightFrom:_viewHeight
                                                                       to:_targetViewHeight
                                                                 velocity:&velocity
-                                                              smoothTime:smoothTime
+                                                              smoothTime:effectiveSmoothTime
                                                                 maxSpeed:maxSpeed
                                                                deltaTime:deltaTime];
     BOOL reachedTarget = fabs(_targetViewHeight - nextHeight) < EZLayoutGeometryTolerance_0_5;
@@ -331,12 +342,13 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     _viewHeight = nextHeight;
     [self updateStreamingClipBottomConstraint];
 
-    if (reachedTarget) {
-        BOOL revealedToolbar = [self revealStreamingBottomToolbarForce:NO animated:YES];
+    BOOL revealedToolbar = [self revealStreamingBottomToolbarForce:NO animated:YES];
+    if (revealedToolbar && self.hasPendingStreamingHeightTransition) {
         // Carry positive unfold velocity smoothly into the +24pt toolbar reveal with no pause.
-        self.streamingHeightVelocity = (revealedToolbar && self.hasPendingStreamingHeightTransition)
-            ? MAX(0.0, velocity)
-            : 0.0;
+        self.streamingHeightVelocity = MAX(0.0, velocity);
+    } else if (reachedTarget && !self.hasPendingStreamingHeightTransition) {
+        self.isRevealingStreamingToolbar = NO;
+        self.streamingHeightVelocity = 0;
     } else {
         self.streamingHeightVelocity = velocity;
     }
@@ -344,6 +356,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
 }
 
 - (BOOL)snapStreamingHeightToTarget {
+    self.isRevealingStreamingToolbar = NO;
     self.streamingHeightVelocity = 0;
     if (!self.canUpdateStreamingTextInPlace) {
         return NO;
@@ -404,6 +417,7 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     self.fontSizeRatio = MyConfiguration.shared.fontSizeRatio;
     self.canUpdateStreamingTextInPlace = NO;
     self.isStreamingToolbarHidden = NO;
+    self.isRevealingStreamingToolbar = NO;
     self.streamingResultLabel = nil;
     self.streamingTextClipView = nil;
     self.streamingClipBottomConstraint = nil;
@@ -1388,16 +1402,15 @@ static BOOL EZResultHasAnkiContent(EZQueryResult *result) {
     BOOL shouldSmooth = !widthChanged && [self shouldSmoothStreamingHeightTransition];
     if (!shouldSmooth) {
         _viewHeight = _targetViewHeight;
+        self.isRevealingStreamingToolbar = NO;
         self.streamingHeightVelocity = 0;
     }
 
-    if (self.isStreamingToolbarHidden &&
-        result.isStreamFinished &&
-        !resultLabel.hasPendingStreamingText &&
-        !self.hasPendingStreamingHeightTransition) {
+    if ([self isReadyToRevealStreamingToolbar]) {
         [self revealStreamingBottomToolbarForce:NO animated:shouldSmooth];
         if (!shouldSmooth) {
             _viewHeight = _targetViewHeight;
+            self.isRevealingStreamingToolbar = NO;
             self.streamingHeightVelocity = 0;
         }
     }

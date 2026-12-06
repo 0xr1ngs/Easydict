@@ -523,7 +523,7 @@ struct ReverseTranslationTests {
             #expect(result.viewHeight > initialHeight)
             #expect(result.viewHeight < textTargetHeight + 30)
 
-            // Stepping until text finishes unfolding reveals the +24pt toolbar smoothly without clipping text.
+            // Stepping into the final lead window reveals the +24pt toolbar without an asymptotic stall.
             var revealedViaStep = false
             for _ in 0 ..< 240 where !revealedViaStep {
                 _ = stepHeight(cell, stepSelector, 1.0 / 60.0, 0.22, 360.0)
@@ -534,24 +534,39 @@ struct ReverseTranslationTests {
             }
             #expect(revealedViaStep)
             let pendingForToolbar = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
+            let revealingToolbar = try #require(body.value(forKey: "isRevealingStreamingToolbar") as? Bool)
             let finalTargetHeight = try #require(body.value(forKey: "targetViewHeight") as? CGFloat)
             #expect(pendingForToolbar)
+            #expect(revealingToolbar)
+            #expect(result.viewHeight >= textTargetHeight + 30 - 8.5)
+            #expect(result.viewHeight < textTargetHeight + 30 - 0.5)
             #expect(finalTargetHeight > textTargetHeight + 20)
             #expect(!audioButton.isHidden)
             #expect(replaceButton.isHidden)
 
-            // Verify clipView does not clip the last line of text during the +24pt toolbar reveal.
+            // Once stepped into the +24pt toolbar region, clipView keeps the full text unclipped.
+            for _ in 0 ..< 10 where result.viewHeight < textTargetHeight + 30 {
+                _ = stepHeight(cell, stepSelector, 1.0 / 60.0, 0.22, 360.0)
+            }
+            #expect(result.viewHeight >= textTargetHeight + 30)
             cell.setFrameSize(NSSize(width: 504, height: result.viewHeight))
             cell.layoutSubtreeIfNeeded()
             let revealClipView = try #require(body.value(forKey: "streamingTextClipView") as? NSView)
             let revealResultLabel = try #require(body.value(forKey: "streamingResultLabel") as? NSView)
             #expect(revealClipView.frame.height >= revealResultLabel.frame.height - 0.5)
 
-            let didSnap = snapHeight(cell, snapSelector).boolValue
-            #expect(didSnap)
-            let pendingAfterSnap = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
-            #expect(!pendingAfterSnap)
+            // Stepping to completion settles quickly under the 0.08s reveal smoothTime and clears the flag.
+            for _ in 0 ..< 45 {
+                if !stepHeight(cell, stepSelector, 1.0 / 60.0, 0.22, 360.0).boolValue {
+                    break
+                }
+            }
+            let pendingAfterSettle = try #require(cell.value(forKey: "hasPendingStreamingHeightTransition") as? Bool)
+            let revealingAfterSettle = try #require(body.value(forKey: "isRevealingStreamingToolbar") as? Bool)
+            #expect(!pendingAfterSettle)
+            #expect(!revealingAfterSettle)
             #expect(abs(result.viewHeight - (finalTargetHeight + 30)) < 0.5)
+            #expect(!snapHeight(cell, snapSelector).boolValue)
         }
         cell.removeFromSuperview()
 
