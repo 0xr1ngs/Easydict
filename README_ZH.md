@@ -3,11 +3,11 @@
   <h1 align="center">Easydict</h1>
   <h4 align="center"> Easy to look up words or translate text</h4>
 <p align="center"> 
-<a href="https://github.com/tisfeng/easydict/blob/main/LICENSE">
-<img src="https://img.shields.io/github/license/tisfeng/easydict"
+<a href="./LICENSE">
+<img src="https://img.shields.io/github/license/0xr1ngs/Easydict"
             alt="License"></a>
-<a href="https://github.com/tisfeng/Easydict/releases">
-<img src="https://img.shields.io/github/downloads/tisfeng/easydict/total.svg"
+<a href="https://github.com/0xr1ngs/Easydict/releases">
+<img src="https://img.shields.io/github/downloads/0xr1ngs/Easydict/total.svg"
             alt="Downloads"></a>
 <a href="https://img.shields.io/badge/-macOS-black?&logo=apple&logoColor=white">
 <img src="https://img.shields.io/badge/-macOS-black?&logo=apple&logoColor=white"
@@ -17,6 +17,19 @@
 <div align="center">
 <a href="./README_ZH.md">中文</a> &nbsp;&nbsp;|&nbsp;&nbsp; <a href="./README.md">English</a>
 </div>
+
+> [!IMPORTANT]
+> **个人自用修改版说明**
+>
+> 本仓库（[`0xr1ngs/Easydict`](https://github.com/0xr1ngs/Easydict)）是基于上游项目 [`tisfeng/Easydict`](https://github.com/tisfeng/Easydict)（`2.27.0` / `8fca323f`）修改的个人自用定制版本。
+> **不出意外，本版本后续不再维护，也不会跟随上游更新。** 如需获取持续维护的官方最新版本，请前往上游仓库 [`tisfeng/Easydict`](https://github.com/tisfeng/Easydict)。
+>
+> **主要自用定制改动：**
+> - 重做流式翻译渲染链路（120Hz 字流缓冲、柔和水平渐显波、限速 SmoothDamp 窗口展开与触底向上增长）与底部工具栏平滑显现
+> - 隐藏查询窗口外层垂直滚动条，消除流式展开期间右侧滚动条闪现
+> - 收紧迷你/固定悬浮查询窗（`10pt`）与内部结果卡片（`6pt`）圆角，优化本地 AI 工具栏与 Markdown 图标
+> - 自定义 OpenAI 服务新增「显示模型名称」开关（默认关闭）
+> - 移除上游更新检查与菜单栏版本跳转，并将应用内仓库指向与关于信息调整为当前个人定制版
 
 ## Easydict
 
@@ -50,37 +63,26 @@ DeepSeek、Ollama、Claude Code、Codex、DeepL、Google、Bing 等 20+ 词典�
 - 🌐 支持 20+ 词典、翻译、AI、本地模型和 CLI 服务
 - 🗣️ 支持 52 种可选翻译语言
 
-**如果觉得这个应用还不错，给个 [Star](https://github.com/tisfeng/Easydict) ⭐️ 支持一下吧 (^-^)**
-
-## 贡献
-
-欢迎通过 issue 和 Pull Request 参与 Easydict 的改进。开发流程和 PR 要求请参阅
-[贡献指南](./CONTRIBUTING.md)。
-
-### AI 辅助编程
-
-欢迎使用 `Codex`、`Claude` 等编程 Agent 参与 Easydict 的开发。建议选择当前最新、适合
-复杂编程任务的 GPT 或 Claude 模型，并仔细 review 和测试最终改动。Agent 开发流程和
-review 要求请参阅[贡献指南](./CONTRIBUTING.md)。
-
-## Issue/PR 处理说明
-
-开发者近期比较忙，通常只有周末才有时间集中处理 issue。我们会优先处理 PR（尤其是修复类 PR）。同时邮件和通知积压较多，部分反馈可能无法第一时间看到或回复，敬请理解。
-
 ## 安装
 
-### Homebrew 安装（推荐）
+### 下载本定制版（macOS Apple Silicon）
+
+前往本仓库的 [Releases](https://github.com/0xr1ngs/Easydict/releases) 下载最新打包的 `Easydict-macOS-arm64.zip`。
+
+> [!NOTE]
+> 本仓库 Release 为 GitHub Actions 自动构建的 ad-hoc 签名包（`arm64`）。下载解压后若 macOS 提示无法打开，请先在终端移除隔离属性后启动：
+>
+> ```bash
+> xattr -cr /path/to/Easydict.app && open /path/to/Easydict.app
+> ```
+
+### 上游官方版本
+
+如需持续更新的官方签名版本，请前往 [`tisfeng/Easydict`](https://github.com/tisfeng/Easydict/releases) 或通过 Homebrew 安装：
 
 ```bash
 brew install --cask easydict
 ```
-
-### 手动下载安装
-
-[下载](https://github.com/tisfeng/Easydict/releases) 最新版本的 Easydict。
-
-> [!NOTE]
-> 最新版本支持 macOS 13.0+，如果系统版本为 macOS 11.0+，请使用 [2.7.2](https://github.com/tisfeng/Easydict/releases/tag/2.7.2)
 
 ---
 
@@ -116,30 +118,4 @@ brew install --cask easydict
 
 ## 声明
 
-Easydict 为 [GPL-3.0](https://github.com/tisfeng/Easydict/blob/main/LICENSE) 开源协议，仅供学习交流，任何人都可以免费获取该产品和源代码。如果你认为您的合法权益受到侵犯，请立即联系[作者](https://github.com/tisfeng)。你可以自由使用源代码，但必须附上相应的许可证和版权声明。
-
-## 赞助支持
-
-Easydict 作为一个免费开源的非盈利项目，目前主要是作者个人在开发和维护，如果你喜欢这个项目，觉得它对你有帮助，可以考虑赞助支持一下这个项目，用爱发电，让它能够走得更远。
-
-感谢 [@CanglongCl](https://github.com/CanglongCl) 提供的苹果开发者账号，解决了应用 [签名问题](https://github.com/tisfeng/Easydict/issues/2)，让更多人能够方便地使用 Easydict。
-
-<a href="https://afdian.com/a/tisfeng"><img width="20%" src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.jpg" alt=""></a>
-
-<div>
-  <img src="https://raw.githubusercontent.com/tisfeng/ImageBed/main/uPic/IMG_4739-1684680971.JPG" width="30%">
-</div>
-
-感谢所有支持者的赞助，详情请查看 [赞助列表](./docs/user-docs/zh/SPONSOR_LIST.md)。
-
----
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=tisfeng%2Feasydict&amp;type=date&amp;legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=tisfeng%2Feasydict&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=tisfeng%2Feasydict&amp;type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=tisfeng%2Feasydict&amp;type=Date" />
-  </picture>
-</a>
+本项目基于上游 [tisfeng/Easydict](https://github.com/tisfeng/Easydict)（作者 [@tisfeng](https://github.com/tisfeng)）修改并沿用 [GPL-3.0](./LICENSE) 开源协议，仅供个人使用与学习交流。如使用或二次分发源代码，请保留相应的许可证和版权声明。

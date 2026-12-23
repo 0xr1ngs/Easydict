@@ -152,43 +152,43 @@
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "Copyright © 2023-2025 tisfeng. All rights reserved."
+            "value" : "Personal fork by 0xr1ngs (Based on Easydict, GPL-3.0)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2023-2025 tisfeng. All rights reserved."
+            "value" : "0xr1ngs 個人カスタム版（Easydict ベース、GPL-3.0）"
           }
         },
         "sk" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Autorské práva © 2023-2025 tisfeng. Všetky práva vyhradené."
+            "value" : "Osobná verzia od 0xr1ngs (Založené na Easydict, GPL-3.0)"
           }
         },
         "ur" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2023-2025 tisfeng. جملہ حقوق محفوظ ہیں۔"
+            "value" : "0xr1ngs ذاتی ترمیم شدہ ورژن (Easydict پر مبنی، GPL-3.0)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2023-2025 tisfeng. 保留一切权利。"
+            "value" : "0xr1ngs 个人定制版（基于 Easydict，GPL-3.0）"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2023-2025 tisfeng. 保留一切權利。"
+            "value" : "0xr1ngs 個人定製版（基於 Easydict，GPL-3.0）"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2023-2025 tisfeng. Todos los derechos reservados."
+            "value" : "Versión personal de 0xr1ngs (Basado en Easydict, GPL-3.0)"
           }
         }
       }

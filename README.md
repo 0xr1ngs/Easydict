@@ -3,11 +3,11 @@
   <h1 align="center">Easydict</h1>
   <h4 align="center"> Easy to look up words or translate text</h4>
 <p align="center"> 
-<a href="https://github.com/tisfeng/easydict/blob/main/LICENSE">
-<img src="https://img.shields.io/github/license/tisfeng/easydict"
+<a href="./LICENSE">
+<img src="https://img.shields.io/github/license/0xr1ngs/Easydict"
             alt="License"></a>
-<a href="https://github.com/tisfeng/Easydict/releases">
-<img src="https://img.shields.io/github/downloads/tisfeng/easydict/total.svg"
+<a href="https://github.com/0xr1ngs/Easydict/releases">
+<img src="https://img.shields.io/github/downloads/0xr1ngs/Easydict/total.svg"
             alt="Downloads"></a>
 <a href="https://img.shields.io/badge/-macOS-black?&logo=apple&logoColor=white">
 <img src="https://img.shields.io/badge/-macOS-black?&logo=apple&logoColor=white"
@@ -17,6 +17,19 @@
 <div align="center">
 <a href="./README_ZH.md">中文</a> &nbsp;&nbsp;|&nbsp;&nbsp; <a href="./README.md">English</a>
 </div>
+
+> [!IMPORTANT]
+> **Personal Fork Notice**
+>
+> This repository ([`0xr1ngs/Easydict`](https://github.com/0xr1ngs/Easydict)) is a personal customized fork based on upstream [`tisfeng/Easydict`](https://github.com/tisfeng/Easydict) (`2.27.0` / `8fca323f`).
+> **Unless unexpected issues arise, this fork is frozen and will not be updated or synced with upstream.** For the actively maintained official releases, please visit upstream [`tisfeng/Easydict`](https://github.com/tisfeng/Easydict).
+>
+> **Key Customizations:**
+> - Reworked streaming translation rendering (120Hz character buffering, smooth horizontal fade-in wave, rate-limited SmoothDamp window unfolding with bottom-anchored upward growth, and deferred bottom toolbar reveal)
+> - Hidden outer vertical scrollbar on query windows to prevent scrollbar flashing during streaming growth
+> - Tighter floating window (`10pt`) and result card (`6pt`) corner radii, plus local AI toolbar and Markdown icon refinements
+> - Default-off "Show Model Name" toggle for Custom OpenAI services
+> - Removed upstream update checks and menu bar release redirect, and updated in-app repository links and About metadata for this personal fork
 
 ## Easydict
 
@@ -52,40 +65,26 @@ component in Easydict and lets you sign in without installing the CLI yourself.
 - 🌐 Support 20+ dictionary, translation, AI, local-model, and CLI services
 - 🗣️ Support 52 selectable translation languages
 
-**If you like this app, please consider giving it a [Star](https://github.com/tisfeng/Easydict) ⭐️, thanks! (^-^)**
-
-## Contributing
-
-Contributions through issues and pull requests are welcome. Read the Chinese
-[contribution guide](./CONTRIBUTING.md) for the development workflow and pull
-request requirements.
-
-### AI Coding
-
-We welcome contributions assisted by programming agents such as `Codex` and
-`Claude`. Prefer the latest available GPT or Claude model suitable for complex
-coding tasks, and carefully review and test the final changes. See the Chinese
-[contribution guide](./CONTRIBUTING.md) for the Agent workflow and
-review requirements.
-
-## Issue/PR Triage Notes
-
-The maintainer has been quite busy recently and usually only has time to triage issues on weekends. PRs (especially bugfix PRs) are prioritized. Also, due to an overloaded inbox and notifications, some messages may not be seen or replied to promptly. Thanks for your understanding.
-
 ## Installation
 
-### Homebrew Installation (Recommended)
+### Download This Personal Fork (macOS Apple Silicon)
+
+Download the latest `Easydict-macOS-arm64.zip` from [Releases](https://github.com/0xr1ngs/Easydict/releases).
+
+> [!NOTE]
+> Release builds from this fork are ad-hoc signed (`arm64`) via GitHub Actions. If macOS blocks launching the unzipped app, clear the quarantine attribute in Terminal before opening it:
+>
+> ```bash
+> xattr -cr /path/to/Easydict.app && open /path/to/Easydict.app
+> ```
+
+### Upstream Official Version
+
+For actively maintained signed official releases, visit [`tisfeng/Easydict`](https://github.com/tisfeng/Easydict/releases) or install via Homebrew:
 
 ```bash
 brew install --cask easydict
 ```
-
-### Manual Installation
-
-[Download](https://github.com/tisfeng/Easydict/releases) the latest release.
-
-> [!NOTE]
-> Latest version supports macOS 13.0+, for older systems please use [2.7.2](https://github.com/tisfeng/Easydict/releases/tag/2.7.2)
 
 ---
 
@@ -121,30 +120,4 @@ brew install --cask easydict
 
 ## Statement
 
-Easydict is licensed under the [GPL-3.0](https://github.com/tisfeng/Easydict/blob/main/LICENSE) open source license, which is for learning and communication only. Anyone can get this product and source code for free. If you believe that your legal rights have been violated, please contact the [author](https://github.com/tisfeng) immediately. You can use the source code freely, but you must attach the corresponding license and copyright.
-
-## Sponsor
-
-Easydict is a free and open source project, currently mainly developed and maintained by the author. If you like this project and find it helpful, you can consider sponsoring this project to support it, so that it can go further.
-
-Thanks to [@CanglongCl](https://github.com/CanglongCl) for providing the Apple Developer account, which solved the app [signature issue](https://github.com/tisfeng/Easydict/issues/2), allowing more people to use Easydict conveniently.
-
-<a href="https://afdian.com/a/tisfeng"><img width="20%" src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.jpg" alt=""></a>
-
-<div>
-  <img src="https://raw.githubusercontent.com/tisfeng/ImageBed/main/uPic/IMG_4739-1684680971.JPG" width="30%">
-</div>
-
-Thanks to all sponsors for their generous support. For details, please see the [Sponsor List](./docs/user-docs/en/SPONSOR_LIST.md).
-
----
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=tisfeng%2Feasydict&amp;type=date&amp;legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=tisfeng%2Feasydict&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=tisfeng%2Feasydict&amp;type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=tisfeng%2Feasydict&amp;type=Date" />
-  </picture>
-</a>
+This project is a personal fork based on upstream [tisfeng/Easydict](https://github.com/tisfeng/Easydict) (by [@tisfeng](https://github.com/tisfeng)) and remains licensed under [GPL-3.0](./LICENSE). It is provided for personal use, learning, and communication; please preserve the license and copyright notice when redistributing the source code.

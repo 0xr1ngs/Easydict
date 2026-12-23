@@ -44,23 +44,9 @@ struct AboutTab: View {
 
                 HStack(spacing: 15) {
                     Button {
-                        NSWorkspace.shared.open(
-                            URL(string: "https://github.com/tisfeng/Easydict")!
-                        )
+                        NSWorkspace.shared.open(AppConstants.repoURL)
                     } label: {
                         Label("setting.about.github_link", systemSymbol: .starFill)
-                    }
-
-                    Button {
-                        NSWorkspace.shared
-                            .open(
-                                URL(
-                                    string:
-                                    "https://github.com/tisfeng/Easydict/graphs/contributors"
-                                )!
-                            )
-                    } label: {
-                        Label("setting.about.contributor_link", systemSymbol: .person3Fill)
                     }
 
                     Button {
@@ -90,7 +76,7 @@ struct AboutTab: View {
     private var copyrightInfo: String {
         Bundle.main.localizedString(
             forKey: "NSHumanReadableCopyright",
-            value: "Copyright © 2023-2025 tisfeng. All rights reserved.",
+            value: "Personal fork by 0xr1ngs (Based on Easydict, GPL-3.0)",
             table: "InfoPlist"
         )
     }
