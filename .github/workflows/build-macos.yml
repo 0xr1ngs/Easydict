@@ -5,18 +5,79 @@ on:
     branches: ["**"]
   pull_request:
     branches: [dev, main]
+  schedule:
+    # Retry every 30 minutes on the default branch until the target release is published.
+    # Once published, the lightweight ubuntu-latest check job skips the macOS build.
+    - cron: "*/30 * * * *"
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish GitHub Release v2.27.0-smooth.2 if it does not exist yet"
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-macos-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+env:
+  TARGET_RELEASE_TAG: v2.27.0-smooth.2
 
 jobs:
-  test:
-    name: Test (macOS Debug)
+  check:
+    name: Check Release State
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+      should_release: ${{ steps.gate.outputs.should_release }}
+    steps:
+      - name: Decide whether to build and publish release
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TARGET_RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            release_exists=true
+          else
+            release_exists=false
+          fi
+
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            if [ "$release_exists" = "true" ]; then
+              echo "Release $TARGET_RELEASE_TAG already exists; skipping scheduled retry."
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release $TARGET_RELEASE_TAG not yet published; running scheduled build & release."
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.publish_release }}" = "true" ] && [ "$release_exists" = "false" ]; then
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/perf/smooth-streaming-translation" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            if [ "$release_exists" = "false" ]; then
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Test, Build & Release (macOS)
+    needs: check
+    if: needs.check.outputs.should_run == 'true'
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
@@ -62,31 +123,7 @@ jobs:
             ONLY_ACTIVE_ARCH=YES \
             EASYDICT_RELEASE_PACKAGING=YES
 
-  build:
-    name: Build & Package (macOS Release)
-    runs-on: xcode-27
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Show build environment
-        id: toolchain
-        run: |
-          xcodebuild -version
-          xcrun swiftc --version
-          sw_vers -productVersion
-          xcode_version="$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
-          echo "xcode_version=$xcode_version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Swift package sources
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/swift-package-sources
-          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-xcode-${{ steps.toolchain.outputs.xcode_version }}-${{ hashFiles('Easydict.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            swiftpm-${{ runner.os }}-${{ runner.arch }}-xcode-${{ steps.toolchain.outputs.xcode_version }}-
+          git checkout -- Easydict/App/Easydict-debug.entitlements || true
 
       - name: Build Release Easydict.app
         run: |
@@ -155,11 +192,76 @@ jobs:
           codesign --force --sign - --entitlements "$RUNNER_TEMP/adhoc-entitlements.plist" "$APP_PATH"
           codesign --verify --deep --strict "$APP_PATH"
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$RUNNER_TEMP/Easydict-macOS-arm64.zip"
+          (
+            cd "$RUNNER_TEMP"
+            shasum -a 256 Easydict-macOS-arm64.zip > Easydict-macOS-arm64.zip.sha256
+          )
+          cat "$RUNNER_TEMP/Easydict-macOS-arm64.zip.sha256"
 
       - name: Upload Easydict app bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Easydict-macOS-arm64
-          path: ${{ runner.temp }}/Easydict-macOS-arm64.zip
+          path: |
+            ${{ runner.temp }}/Easydict-macOS-arm64.zip
+            ${{ runner.temp }}/Easydict-macOS-arm64.zip.sha256
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: needs.check.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TARGET_RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TARGET_RELEASE_TAG already exists; skipping publish."
+            exit 0
+          fi
+
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          SHA256_LINE="$(cat "$RUNNER_TEMP/Easydict-macOS-arm64.zip.sha256")"
+
+          cat <<EOF > "$RUNNER_TEMP/release-notes.md"
+          ## Easydict \`${TARGET_RELEASE_TAG}\`
+
+          基于上游 \`2.27.0\`（\`8fca323f\`）的个人自用定制封版（commit \`${SHORT_SHA}\`）。
+          本版本为个人自用版本，如无意外后续不再跟随上游更新。
+
+          ### ✨ 相对 \`v2.27.0-smooth.1\` 新增变更
+
+          - **隐藏查询窗口外层垂直滚动条**：彻底消除流式翻译展开期间窗口最右侧滚动条反复闪现与潜在挤宽问题，完整保留鼠标滚轮与触控板上下滚动（输入框内部滚动条不受影响）。
+          - **移除上游更新检查与跳转**：
+            - 菜单栏版本号（\`Easydict 2.27.0\`）改为静态文本显示，不再点击跳转上游 Release，也不再拉取上游版本徽标。
+            - 移除菜单栏、主菜单及通用设置页中的「检查更新 / 自动检查更新 / 包含测试版更新」，并彻底停用 Sparkle 启动与上游 \`appcast.xml\` 配置。
+          - **更新关于页与仓库信息**：设置「关于」页面与反馈入口指向当前仓库 \`0xr1ngs/Easydict\`，移除上游贡献者链接，更新多语言版权说明，并在中英文 README 补充个人自用及不再维护声明。
+
+          ### ♻️ 延续 \`v2.27.0-smooth.1\` 的全部定制特性
+
+          - 120Hz 流式字流缓冲、柔和水平渐显波、限速 \`SmoothDamp\` 窗口展开与触底向上增长。
+          - 底部工具栏完成态轻快展开与淡入（\`0.08s\`）。
+          - 迷你窗 / 固定悬浮窗 \`10pt\` 紧凑无边框圆角、结果卡片 \`6pt\` 圆角、本地 AI 工具栏与 \`M↓\` 矢量图标优化。
+          - 自定义 OpenAI 服务「显示模型名称」开关（默认关闭）。
+
+          ### 📦 安装说明（macOS Apple Silicon）
+
+          本 Release 附件为 GitHub Actions 自动构建的 ad-hoc 签名包（\`arm64\`）。下载解压后若 macOS 提示无法打开，请先在终端移除隔离属性后启动：
+
+          \`\`\`bash
+          xattr -cr /path/to/Easydict.app && open /path/to/Easydict.app
+          \`\`\`
+
+          ### 🔐 校验和（SHA-256）
+
+          \`\`\`
+          ${SHA256_LINE}
+          \`\`\`
+          EOF
+
+          gh release create "$TARGET_RELEASE_TAG" \
+            "$RUNNER_TEMP/Easydict-macOS-arm64.zip" \
+            "$RUNNER_TEMP/Easydict-macOS-arm64.zip.sha256" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "$TARGET_RELEASE_TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --latest

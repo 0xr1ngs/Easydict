@@ -54,4 +54,4 @@
 
 ### 后续事项
 
-- 推送 `perf/smooth-streaming-translation` 触发 GitHub Actions 编译测试，待 CI 成功后基于构建产物创建最新 Release（`v2.27.0-smooth.2`）。
+- 调整 `.github/workflows/build-macos.yml` 为纯云端自动重试与自动发布 Release 模式（每 30 分钟由 `ubuntu-latest` 轻量检查 `v2.27.0-smooth.2` 是否已发布，未发布时在单个 `xcode-27` job 中依次执行单测、Release 构建签名打包并自动创建 `v2.27.0-smooth.2` Release），并将默认分支切至 `perf/smooth-streaming-translation` 以激活云端定时触发与首页 README 展示。
